@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Only replace the renderer at link time. Leave the regular developer build alone.
+set -eu
+args=()
+for arg; do
+    case "$arg" in
+        -lwgpu_native)
+            args+=("$WGPU_ARCHIVE" -lm -ldl -lpthread)
+            if [[ -n ${BS_TARGET_LIBDIR:-} ]]; then
+                # A target runtime can provide libc.so.6 without the libc.so linker
+                # script. Include the toolchain's nonshared startup routines too.
+                args+=("-L$BS_TARGET_LIBDIR" "-Wl,-rpath-link,$BS_TARGET_LIBDIR"
+                       -lc -lc_nonshared -l:ld-linux-x86-64.so.2)
+            fi ;;
+        -Wl,-rpath,*) ;; # Never ship build-machine search paths.
+        *) args+=("$arg") ;;
+    esac
+done
+exec clang -DUI_LINUX_HAS_WGPU=1 "${args[@]}"

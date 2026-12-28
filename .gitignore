@@ -21,3 +21,6 @@ ROADMAP.md
 *.lib
 *.exp
 *.obj
+
+# Local release archives and checksums
+/dist/

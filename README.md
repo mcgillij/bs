@@ -6,7 +6,13 @@ A Linux system monitor built with [Blood](https://github.com/anomalyco/blood). O
 
 [▶ Watch with sound · 30 seconds · 720p MP4](docs/video/blood_storm-720p.mp4)
 
-## Build and run
+## Run a prebuilt release
+
+For Linux x86-64, look for a binary archive and its matching `.sha256` file on the [Releases page](https://github.com/mcgillij/bs/releases). Check your glibc version with `getconf GNU_LIBC_VERSION` against the version in the filename.
+
+Verify the download with `sha256sum -c <filename>.sha256`, extract the archive and run `./bs` or `./bs --tui` inside the extracted folder. Keep `fonts/` beside `bs`. The archive includes the renderer. Both modes still need [system runtime libraries](packaging/README.md), and the desktop needs a working Vulkan driver.
+
+## Build from source
 
 Install [Blood v0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 19 or newer, Git, a Vulkan driver, and **wgpu-native v29**. On Arch Linux, the AUR package is `wgpu-native`. You also need development headers for libsystemd, Wayland, XCB, xkbcommon, FreeType, HarfBuzz, and Fontconfig. See the [Blood UI Linux requirements](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/ui/README.md).
 
@@ -18,7 +24,7 @@ From the repository root, run the build once and choose either view.
 ./bs --tui     # Terminal
 ```
 
-Keep `fonts/` beside `bs` for the desktop. Terminal mode needs the same shared libraries but runs without a graphical session.
+Terminal mode runs without a graphical session.
 
 ## Desktop
 

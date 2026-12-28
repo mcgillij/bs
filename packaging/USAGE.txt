@@ -1,0 +1,13 @@
+
+Run ./bs for the desktop or ./bs --tui in a UTF-8 terminal.
+Keep fonts/ beside bs. You can move the extracted directory as a unit.
+No compiler or separate wgpu-native installation is needed.
+
+Desktop mode needs an X11 or Wayland session and a working Vulkan driver.
+Click LIVE to change the interval. If closing hides the window, right-click
+the tray drop to quit. Use ./bs --no-tray for ordinary close-to-exit behavior.
+
+In terminal mode use Space to pause, r for refresh rate, v to switch views,
+the arrow keys to scroll and q to quit.
+
+Both modes use the system libraries below. Run ldd ./bs to check them.
