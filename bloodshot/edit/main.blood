@@ -1,0 +1,26 @@
+namespace stormfilm
+
+// One camera plate per beat. All shot lengths are in 30 fps frames.
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    let names = ["pulse", "desktop", "dashboard", "threads", "graphics", "storage",
+                 "tray", "command", "terminal", "shortcuts", "pair", "signature"]
+    let frames = [90u64, 30, 90, 90, 75, 60, 75, 60, 78, 57, 75, 120]
+    let clips: Vec<str> = []
+    let media: Vec<str> = []
+    let markers: Vec<str> = []
+    let at = 0u64
+    for i in 0..names.len() {
+        let id = names[i]
+        media.push("\"$id\":\"$id.mov\"")
+        markers.push("\"$id\":$at")
+        clips.push("{\"id\":\"$id\",\"src\":\"$id\",\"at\":$at,\"in\":0,\"duration\":${frames[i]},\"track\":0}")
+        at += frames[i]
+    }
+    let sources = std.text.join(media, ",")
+    let sequence = std.text.join(clips, ",")
+    let cues = std.text.join(markers, ",")
+    std.sys.Stdio.write_out("""
+    {"version":1,"rate":"30","size":[1920,1080],
+     "media":{$sources},"clips":[$sequence],"markers":{$cues}}
+    """)?
+}

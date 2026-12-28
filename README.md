@@ -2,7 +2,9 @@
 
 A Linux system monitor built with [Blood](https://github.com/anomalyco/blood). One executable gives you a desktop dashboard and a terminal view of per-core CPU load, RAM, swap, GPUs, and physical drives.
 
-![Dashboard with 64 logical CPU histories beside memory, two GPUs, and two NVMe drives](docs/images/dashboard.png)
+[![Watch blood_storm in action on the desktop and in the terminal](docs/video/preview.webp)](docs/video/blood_storm-720p.mp4)
+
+[▶ Watch with sound · 30 seconds · 720p MP4](docs/video/blood_storm-720p.mp4)
 
 ## Build and run
 
@@ -19,6 +21,8 @@ From the repository root, run the build once and choose either view.
 Keep `fonts/` beside `bs` for the desktop. Terminal mode needs the same shared libraries but runs without a graphical session.
 
 ## Desktop
+
+![Dashboard with 64 logical CPU histories beside memory, two GPUs, and two NVMe drives](docs/images/dashboard.png)
 
 **Dashboard** shows a history for each logical CPU. Switch to **Overview** for larger device charts and compact CPU meters. Click a meter to return to Dashboard. Click **LIVE** to change the refresh interval.
 

@@ -1,0 +1,25 @@
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { ui.WindowHost } {
+        let s = monitor.State.live()
+        let sh = ui.Window.open(1380.0, 800.0, "blood_storm", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+        if !sh.is_open() { return 2 }
+        defer sh.close()
+        let _ = sh.font(ui.FACE_USER, "fonts/openmono-kinky-400.woff2", 0)
+        let _ = sh.font(ui.FACE_USER + 1, "fonts/anton.woff2", 0)
+        let scene = ui.Scene.open<Msg>(1200, 1380.0, 800.0)
+        for i in 0..73u64 {
+            let now = std.perf.now_ns()
+            monitor.sample(mut s)
+            if i >= 59 || i == 0 {
+                s.overview = i >= 67
+                scene.invalidate()
+                let kind = scene.step_host_with(s, mut sh, frame)
+                let _ = sh.present_offscreen(mut scene, kind, false)
+                if !sh.screenshot("capture-$i.png") { return 3 }
+            }
+            let elapsed = std.perf.now_ns() - now
+            if elapsed < 1000000000 { std.sys.Clock.sleep(std.time.nanos(1000000000 - elapsed)) }
+        }
+        0
+    }
+}
