@@ -1,0 +1,121 @@
+namespace desktop
+
+priv fn chart(core: monitor.Core, mut v: ui.View<Msg>, width: f32, height: f32, color: ui.Color) {
+    // Static canvases draw on sample changes without requesting animation frames.
+    v.canvas_static("history", ui.Size { w: width, h: height }) { mut c =>
+        let step = (width - 2.0) / 59.0
+        let stroke = ui.canvas.StrokeStyle { width: 1.6, ink: color }
+        let grid = ui.canvas.StrokeStyle { width: 1.0, ink: color.with_alpha(0.14) }
+        c.line(ui.canvas.Pt { x: 0.0, y: height * 0.5 }, ui.canvas.Pt { x: width, y: height * 0.5 }, grid)
+        let last: Option<ui.canvas.Pt> = .None
+        let index = 60 - core.samples.len()
+        for i in 0..core.samples.len() {
+            let value = core.at(i)
+            let x = 1.0 + index.to_f32() * step
+            index += 1
+            let .Some(n) = value else {
+                last = .None
+                continue
+            }
+            let pt = ui.canvas.Pt { x, y: height - 1.0 - n.to_f32() * (height - 2.0) / 1000.0 }
+            let start = last ?? ui.canvas.Pt { x: x - 1.0, y: pt.y }
+            c.line(start, pt, stroke)
+            last = .Some(pt)
+        }
+    }
+}
+
+priv fn dashboard_capacity(s: monitor.State) -> u64 {
+    std.num.max(320, s.cores.len() * 6 + s.devices.len() * 18 + 96)
+}
+
+priv fn dashboard(s: monitor.State, mut v: ui.View<Msg>) {
+    let count = s.cores.len()
+    let title = v.style(ink(paper(), 17.0))
+    let muted = v.style(ink(ash(), 12.0))
+    let compact = v.width() < 560.0
+    let latest = if s.history.len() > 0 { s.history[s.history.len() - 1].cpu } else { Option.None<u64> }
+    let wide = v.width() >= 840.0
+    v.row("summary", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.text("total", "CPU   ${monitor.percent(latest)}", title)
+        if wide { v.text("model", s.cpu_name, muted) }
+        v.text("count", if compact { "$count logical CPUs" } else { "$count logical CPUs   ·   60 samples   ·   0–100%" }, muted)
+    }
+    if !wide { v.text("model", s.cpu_name, muted) }
+    // Reserve a scrollbar gutter for each independently scrolling pane.
+    let width = std.num.max(300.0, v.width() - 52.0)
+    if v.width() >= 980.0 {
+        let side = std.num.clamp(v.width() * 0.27, 320.0, 400.0)
+        v.row("dashboard", ui.Box { h: .Fill, gap: 16.0 }) { mut v =>
+            cores(s, mut v, width - side - 28.0)
+            hardware(s, mut v, side, ui.Box { w: .Fixed { pt: side + 12.0 }, h: .Fill, gap: 8.0 })
+        }
+    } else {
+        let height = std.num.clamp(v.height() * 0.36, 125.0, 300.0)
+        v.col("dashboard", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+            cores(s, mut v, width)
+            hardware(s, mut v, width, ui.Box { h: .Fixed { pt: height }, gap: 8.0 })
+        }
+    }
+}
+
+priv fn hardware(s: monitor.State, mut v: ui.View<Msg>, width: f32, layout: ui.Box) {
+    v.scroll("hardware", layout) { mut v =>
+        for i in 1..(s.devices.len() + 2) { panel(s, mut v, i, width, true) }
+    }
+}
+
+priv fn cores(s: monitor.State, mut v: ui.View<Msg>, width: f32) {
+    let count = s.cores.len()
+    let columns = if width >= 580.0 && width < 1100.0 { std.num.min(8u64, count) }
+        else { std.num.clamp(((width + 8.0) / 124.0).to_u64(), 1, std.num.max(1, count)) }
+    let muted = v.style(ink(ash(), 11.0))
+    if count == 0 {
+        v.text("missing", "Per-CPU readings unavailable", muted)
+        return
+    }
+    let cell = (width + 6.0) / columns.to_f32() - 6.0
+    let rows = (count + columns - 1) / columns
+    let height = if v.width() >= 980.0 {
+        std.num.clamp((v.height() - 152.0) / rows.to_f32() - 40.0, 32.0, 112.0)
+    } else { 32.0f32 }
+    let dense = cell < 108.0
+    let pad = if dense { 4.0f32 } else { 6.0f32 }
+    let metric = v.style(ink(paper(), if dense { 11.0 } else { 13.0 }))
+    let base = ui.Style {
+        bg: .Some(ui.Color.srgb(19, 18, 18, 1.0))
+        border: .Some(ui.Color.srgb(48, 43, 43, 1.0))
+        hover_bg: .Some(ui.Color.srgb(45, 16, 22, 1.0))
+        hover_border: .Some(red())
+        border_w: 1.0
+        radius: 2.0
+    }
+    // Reuse three ink densities across the grid, even on high core counts.
+    let quiet = v.style(base)
+    let warm = v.style(ui.Style { bg: .Some(ui.Color.srgb(42, 16, 21, 1.0)), ..base })
+    let busy = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(78, 13, 26, 1.0))
+        border: .Some(red())
+        hover_bg: .Some(ui.Color.srgb(96, 14, 31, 1.0))
+        ..base
+    })
+    v.scroll("cores", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+        for row in 0..rows {
+            v.row_ix(row, ui.Box { gap: 6.0 }) { mut v =>
+                for i in (row * columns)..std.num.min(count, (row + 1) * columns) {
+                    let core = s.cores[i]
+                    let value = if core.samples.len() > 0 { core.at(core.samples.len() - 1) } else { Option.None<u64> }
+                    let load = value ?? 0
+                    let tile = if load >= 800 { busy } else if load >= 400 { warm } else { quiet }
+                    v.col_ix(core.id, ui.Box { w: .Fixed { pt: cell }, style: tile, pad: ui.Insets.all(pad), gap: 4.0 }) { mut v =>
+                        v.row("label", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                            v.text("id", if dense { "#${core.id}" } else { "CPU ${core.id}" }, muted)
+                            v.text("usage", monitor.percent(value), metric)
+                        }
+                        chart(core, mut v, cell - 2.0 * pad, height, trace())
+                    }
+                }
+            }
+        }
+    }
+}

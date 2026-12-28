@@ -1,0 +1,94 @@
+namespace desktop
+
+priv extern service Tray {
+    fn open() -> i32 = "blood_storm_tray_open"
+    fn close() = "blood_storm_tray_close"
+    fn ready() -> i32 = "blood_storm_tray_ready"
+    fn next(timeout_ms: u64) -> i32 = "blood_storm_tray_next"
+    fn update(hidden: i32, paused: i32, rate: i64, next_rate: i64, cpu: u64, text: [u8]) = "blood_storm_tray_update"
+}
+
+priv struct Session {
+    stats: monitor.State
+    fd: i32 = -1
+    ready: bool = false
+    hidden: bool = false
+    quit: bool = false
+    show_metrics: bool = true
+}
+
+priv fn interval(app: Session) -> i64 {
+    let requested = app.stats.rate.seconds()
+    if app.hidden { std.num.max(10, requested) } else { requested }
+}
+
+priv fn tooltip(app: Session) -> str {
+    let s = app.stats
+    let label = if s.paused { "Paused" } else { "Every ${interval(app)}s" }
+    if !app.show_metrics || s.history.len() == 0 { return label }
+    let point = s.history[s.history.len() - 1]
+    let text = "CPU  ${monitor.percent(point.cpu)}    RAM  ${monitor.percent(point.ram)}"
+    for d in s.devices {
+        if d.kind == "GPU" && d.samples.len() > 0 {
+            text.push("\nGPU ${d.name}  ${monitor.percent(d.samples[d.samples.len() - 1])}")
+        }
+    }
+    "$text\n$label"
+}
+
+priv fn tray_cpu(s: monitor.State) -> u64 {
+    if s.history.len() == 0 { return 0 }
+    s.history[s.history.len() - 1].cpu ?? 0
+}
+
+priv fn publish(app: Session) needs { Tray } {
+    if app.fd < 0 { return }
+    Tray.update(if app.hidden { 1 } else { 0 }, if app.stats.paused { 1 } else { 0 },
+        app.stats.rate.seconds(), app.stats.rate.next().seconds(), tray_cpu(app.stats), tooltip(app))
+}
+
+priv fn process_action(mut app: Session, command: i32, available: bool) {
+    app.ready = available
+    if !available { app.hidden = false }
+    match command {
+        -1 => app.fd = -1
+        1 => app.hidden = available && !app.hidden
+        2 => monitor.toggle(mut app.stats)
+        3 => app.stats.rate = app.stats.rate.next()
+        4 => app.quit = true
+        _ => ()
+    }
+}
+
+priv fn pump(mut app: Session, wait_ms: u64) needs { Tray } {
+    let wait = wait_ms
+    loop {
+        let command = Tray.next(wait)
+        process_action(mut app, command, Tray.ready() != 0)
+        if command <= 0 || app.quit { break }
+        wait = 0
+    }
+}
+
+priv fn background(mut app: Session) needs { Tray, std.sys.Fs } {
+    // No window or rendering loop while hidden. Keep the same D-Bus connection.
+    let deadline: u64 = 0
+    while app.hidden && !app.quit {
+        let now = std.perf.now_ns()
+        if !app.stats.paused && now >= deadline {
+            monitor.sample(mut app.stats)
+            deadline = now + interval(app).to_u64() * 1000000000
+            publish(app)
+        }
+        let delay = if app.stats.paused { 60000u64 } else {
+            (deadline - now + 999999) / 1000000
+        }
+        let rate = app.stats.rate
+        let paused = app.stats.paused
+        pump(mut app, delay)
+        if paused != app.stats.paused || rate != app.stats.rate {
+            deadline = 0
+            publish(app)
+        }
+    }
+}

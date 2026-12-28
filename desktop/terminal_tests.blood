@@ -1,0 +1,29 @@
+namespace desktop
+
+test "terminal fits 64 CPUs and four devices at 80 by 24" {
+    let app = Console { stats: filled_dashboard(64) }
+    let screen = tui.TestApp.new<u8>(80, 24)
+    let _ = screen.draw { mut v => console_draw(app, mut v) }
+    assert screen.contains("Dashboard") && screen.contains("LIVE / 1s")
+    assert screen.contains("CPU") && screen.contains("RAM")
+    assert screen.contains("GPU device0") && screen.contains("1074 RPM")
+    assert screen.contains("NVMe device3") && screen.contains("q quit")
+    assert term_rows(app.stats, 80) == 19
+    app.stats.overview = true
+    app.stats.paused = true
+    app.stats.rate = .Sec100
+    let _ = screen.draw { mut v => console_draw(app, mut v) }
+    assert screen.contains("Overview") && screen.contains("PAUSED / 100s")
+    assert screen.contains("CPU 0") && screen.contains("space resume")
+    assert term_rows(app.stats, 80) == 9
+}
+
+test "terminal scrolls to the last drive and handles tiny windows" {
+    let app = Console { stats: filled_dashboard(64), offset: 100 }
+    let small = tui.TestApp.new<u8>(40, 6)
+    let _ = small.draw { mut v => console_draw(app, mut v) }
+    assert small.contains("NVMe device3")
+    let tiny = tui.TestApp.new<u8>(30, 4)
+    let _ = tiny.draw { mut v => console_draw(app, mut v) }
+    assert tiny.contains("Resize")
+}

@@ -1,0 +1,93 @@
+namespace desktop
+
+priv fn ground() -> ui.Color { ui.Color.srgb(10, 10, 10, 1.0) }
+priv fn red() -> ui.Color { ui.Color.srgb(220, 31, 58, 1.0) }
+priv fn paper() -> ui.Color { ui.Color.srgb(248, 245, 242, 1.0) }
+priv fn ash() -> ui.Color { ui.Color.srgb(178, 174, 174, 1.0) }
+priv fn trace() -> ui.Color { ui.Color.srgb(255, 72, 93, 1.0) }
+
+priv fn ink(color: ui.Color, size: f32) -> ui.Style {
+    ui.Style {
+        color: .Some(color)
+        font: ui.Font { face: ui.FACE_USER, explicit_face: true, size_pt: size, tabular_digits: true }
+    }
+}
+
+priv fn stamp(active: bool) -> ui.Style {
+    ui.Style {
+        bg: .Some(if active { red() } else { ground() })
+        border: .Some(if active { red() } else { ui.Color.srgb(82, 78, 78, 1.0) })
+        border_w: 1.0
+        hover_bg: .Some(if active { trace() } else { paper() })
+        hover_color: .Some(ground())
+        pressed_bg: .Some(red())
+        pad: ui.Insets.xy(11.0, 7.0)
+        radius: 2.0
+        ..ink(if active { ground() } else { paper() }, 13.0)
+    }
+}
+
+// A pointed drop with a circular lower edge, drawn in the same pass as the title.
+priv fn drop(mut v: ui.View<Msg>) {
+    v.canvas_static("drop", ui.Size { w: 26.0, h: 36.0 }) { mut c =>
+        let center = ui.canvas.Pt { x: 13.0, y: 23.0 }
+        let tip = ui.canvas.Pt { x: 13.0, y: 0.5 }
+        let prev = tip
+        for i in 0..33u64 {
+            let angle = -0.565 + i.to_f32() * 0.13349
+            let pt = ui.canvas.Pt { x: 13.0 + 12.0 * angle.cos(), y: 23.0 + 12.0 * angle.sin() }
+            c.tri_solid(center, prev, pt, red(), 0)
+            prev = pt
+        }
+        c.tri_solid(center, prev, tip, red(), 0)
+    }
+}
+
+// Motion follows the history, so pausing also freezes the ink.
+priv fn pulse(s: monitor.State, mut v: ui.View<Msg>, width: f32) {
+    v.canvas_static("pulse", ui.Size { w: width, h: 34.0 }) { mut c =>
+        let spacing = width / 60.0
+        let count = s.history.len()
+        for i in 0..60u64 {
+            let x = (i.to_f32() + 0.5) * spacing
+            let value = if i + count >= 60 { s.history[i + count - 60].cpu } else { Option.None<u64> }
+            let load = (value ?? 0).to_f32() / 1000.0
+            let h = 1.0 + 15.0 * load.sqrt()
+            let alpha = if value is .Some(_) { 0.42 + 0.58 * load } else { 0.18 }
+            c.line(ui.canvas.Pt { x, y: 17.0 - h }, ui.canvas.Pt { x, y: 17.0 + h },
+                ui.canvas.StrokeStyle { width: 2.0, ink: red().with_alpha(alpha) })
+        }
+    }
+}
+
+priv fn header(s: monitor.State, mut v: ui.View<Msg>) {
+    let width = v.width()
+    let heading = v.style(ui.Style {
+        color: .Some(red())
+        font: ui.Font { face: ui.FACE_USER + 1, explicit_face: true, size_pt: 28.0 }
+    })
+    let status = v.style(ui.Style {
+        bg: .Some(ground()), hover_bg: .Some(ui.Color.srgb(60, 18, 26, 1.0))
+        hover_color: .Some(paper()), pad: ui.Insets.xy(5.0, 6.0)
+        ..ink(if s.paused { ash() } else { trace() }, 13.0)
+    })
+    let mode = if s.paused { "PAUSED" } else { "LIVE" }
+    let hz = s.rate.label()
+    let label = if width >= 650.0 { "$mode / $hz · ${s.rate.seconds()}s" }
+        else if width >= 550.0 { "$mode / ${s.rate.seconds()}s" } else { "${s.rate.seconds()}s" }
+    let control = v.style(stamp(false))
+    let action = v.style(stamp(true))
+    v.row("header", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        drop(mut v)
+        if width >= 530.0 { v.text("name", "blood_storm", heading) }
+        v.button_styled("status", label, status, Msg.Cycle)
+        if width >= 830.0 {
+            pulse(s, mut v, width - 775.0)
+            let current = v.style(ink(ash(), 13.0))
+            v.text("current", if s.overview { "OVERVIEW" } else { "DASHBOARD" }, current)
+        }
+        v.rect("space", ui.Box {})
+        v.button_styled("switch", if s.overview { "DASHBOARD" } else { "OVERVIEW" }, control, Msg.Switch)
+        v.button_styled("toggle", if s.paused { "RESUME" } else { "PAUSE" }, action, Msg.Toggle)
+    }
+}

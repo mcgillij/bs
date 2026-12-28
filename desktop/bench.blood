@@ -1,0 +1,60 @@
+namespace desktop
+
+// Replay a full minute of synthetic chart values independently of live reads.
+// FakeShell includes layout and UI command generation but no GPU submission.
+priv fn benchmark() needs { std.sys.Host } fails { std.sys.IoError } {
+    let s = monitor.State {}
+    monitor.sample(mut s, false)
+    let count = s.cores.len()
+    let rounds = 300u64
+    let start = std.perf.now_ns()
+    for _ in 0..rounds { monitor.sample(mut s, false) }
+    let read_us = (std.perf.now_ns() - start) / rounds / 1000
+    std.sys.Stdio.write_out("$count logical CPUs, $rounds iterations\nLive CPU + RAM sample: $read_us us\n")?
+    s = filled_dashboard(count)
+    let scene = ui.Scene.open<Msg>(dashboard_capacity(s), 1380.0, 800.0)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, frame)
+    let before = std.perf.now_ns()
+    for i in 0..rounds {
+        for core in mut s.cores { core.oldest = (i + 1) % 60 }
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, frame)
+    }
+    let frame_us = (std.perf.now_ns() - before) / rounds / 1000
+    std.sys.Stdio.write_out("Headless dashboard rebuild: $frame_us us\n")?
+}
+
+priv fn frame(s: monitor.State, mut v: ui.View<Msg>) {
+    draw(1, s, mut v)
+}
+
+priv fn filled_grid(count: u64) -> monitor.State {
+    let s = monitor.State {}
+    for id in 0..count {
+        let core = monitor.Core { id }
+        for i in 0..60u64 { core.samples.push(.Some((id * 31 + i * 57) % 1001)) }
+        s.cores.push(move core)
+    }
+    s
+}
+
+priv fn filled_dashboard(count: u64) -> monitor.State {
+    let s = filled_grid(count)
+    for j in 0..60u64 { s.history.push(monitor.Point { cpu: .Some(j * 10), ram: .Some(500) }) }
+    s.rss = .Some(100000)
+    for i in 0..4u64 {
+        let kind = if i < 2 { "GPU" } else { "NVMe" }
+        let d = monitor.Device { name: "device$i", kind, model: "Example", detail: "VRAM  3.5 / 31.9 GiB", extra: "42 °C  55 W" }
+        if d.kind == "GPU" {
+            d.rpm = .Some(1074)
+            d.max_rpm = .Some(5500)
+        }
+        for j in 0..60u64 {
+            d.samples.push(.Some(j * 10))
+            if d.kind == "GPU" { d.vram.push(.Some(500)) }
+        }
+        s.devices.push(move d)
+    }
+    s
+}

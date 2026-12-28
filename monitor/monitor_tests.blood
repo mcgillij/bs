@@ -1,0 +1,132 @@
+namespace monitor
+
+test "aggregate counters exclude guest fields and count iowait as idle" {
+    let s = State {}
+    let a = read_cpus(mut s, "cpu  10 0 20 60 10 0 0 0 3 0\ncpu0 1 2")
+    let b = read_cpus(mut s, "cpu  20 0 35 110 35 0 0 0 9 0")
+    assert usage(a, b) == .Some(250)
+    assert usage(.None, a) == .None
+    assert usage(a, a) == .None
+    assert usage(b, a) == .None
+    assert read_cpus(mut s, "cpu  1 2") is .None
+    assert read_cpus(mut s, "cpu  x 0 0 0 0 0 0 0") is .None
+}
+
+test "memory uses available and rejects missing or invalid data" {
+    let m = parse_memory("MemTotal:  4096 kB\nMemFree: 5 kB\nMemAvailable: 1024 kB\n")
+    assert m is .Some(_)
+    if m is .Some(v) { assert v.used == 3072 }
+    assert parse_memory("MemTotal: 42 kB") is .None
+    assert parse_memory("MemAvailable: 50 kB\nMemTotal: 42 kB") is .None
+    assert gib(1572864) == "1.5"
+    assert percent(.Some(9)) == "0.9%"
+}
+
+test "history drops oldest and resume resets the CPU baseline" {
+    let s = State {}
+    for i in 0..65u64 {
+        record(mut s, .Some(Cpu { total: i, idle: 0 }), .Some(Memory { used: i, total: 100 }))
+    }
+    assert s.history.len() == 60
+    assert s.history[0].ram == .Some(50)
+    toggle(mut s)
+    assert s.paused && s.history.len() == 60
+    toggle(mut s)
+    assert !s.paused && s.history.len() == 0 && s.previous is .None
+}
+
+test "missing readings break CPU deltas and recover independently" {
+    let s = State {}
+    let a = Cpu { total: 10, idle: 5 }
+    record(mut s, .Some(a), .None)
+    record(mut s, .None, .Some(Memory { total: 10, used: 3 }))
+    record(mut s, .Some(a), .None)
+    assert s.history[1].ram == .Some(300)
+    assert s.history[1].cpu == .None
+    assert s.history[2].ram == .None
+    assert s.history[2].cpu == .None
+    assert spark(s, true) == "···"
+}
+
+test "logical CPU histories follow sparse IDs across removal and return" {
+    let s = State {}
+    let _ = read_cpus(mut s, "cpu0 1 0 0 9 0 0 0 0\ncpu3 4 0 0 6 0 0 0 0\n")
+    let _ = read_cpus(mut s, "cpu0 2 0 0 18 0 0 0 0\ncpu3 12 0 0 8 0 0 0 0\n")
+    assert s.cores[0].samples[1] == .Some(100)
+    assert s.cores[1].samples[1] == .Some(800)
+    let _ = read_cpus(mut s, "cpu3 15 0 0 15 0 0 0 0\n")
+    assert s.cores.len() == 1 && s.cores[0].id == 3
+    assert s.cores[0].samples[2] == .Some(300)
+    let _ = read_cpus(mut s, "cpu0 7 0 0 9 0 0 0 0\ncpu3 broken\n")
+    assert s.cores[0].samples[0] == .None
+    assert s.cores[1].samples[3] == .None
+    for i in 0..65u64 {
+        let _ = read_cpus(mut s, "cpu0 $i 0 0 $i 0 0 0 0\n")
+    }
+    assert s.cores[0].samples.len() == 60 && s.cores[0].at(59) == .Some(500)
+    let _ = read_cpus(mut s, "cpu0 65 0 0 67 0 0 0 0\n")
+    assert s.cores[0].at(59) == .Some(250) && s.cores[0].at(58) == .Some(500)
+    toggle(mut s)
+    toggle(mut s)
+    assert s.cores.len() == 0
+}
+
+test "swap distinguishes unavailable from disabled" {
+    assert parse_memory("MemTotal: 100 kB", true) is .None
+    let disabled = parse_memory("SwapTotal: 0 kB\nSwapFree: 0 kB", true)
+    assert disabled is .Some(_)
+    let enabled = parse_memory("SwapTotal: 100 kB\nSwapFree: 20 kB", true)
+    assert enabled is .Some(_)
+    if enabled is .Some(m) { assert m.used == 80 }
+}
+
+test "storage throughput follows elapsed time, gaps and counter resets" {
+    let d = Device { name: "sda", kind: "SSD", model: "" }
+    disk(mut d, disk_stat("1 0 0 0 0 0 0 0 0 2 0", 0))
+    assert d.samples[0] == .None
+    disk(mut d, disk_stat("2 0 4096 0 1 0 40 0 0 1002 0", 2000000000))
+    assert d.samples[1] == .Some(500)
+    assert d.detail == "Read  1.0 MiB/s" && d.extra == "Write  10 KiB/s"
+    disk(mut d, disk_stat("1 0 0 0 0 0 0 0 0 2 0", 3000000000))
+    assert d.samples[2] == .None
+    disk(mut d, disk_stat("bad", 4000000000))
+    assert d.samples[3] == .None
+    for i in 0..70u64 { push_value(mut d, .Some(i)) }
+    assert d.samples.len() == 60 && d.samples[0] == .Some(10)
+}
+
+test "GPU reports memory and busy time and skips suspended devices" {
+    provide { std.sys.MemFs } {
+        let path = "/sys/class/drm/card3/device"
+        std.sys.Fs.make_dir_all("$path/power")?
+        std.sys.write_text("$path/gpu_busy_percent", "32\n")?
+        std.sys.write_text("$path/mem_info_vram_total", "2147483648")?
+        std.sys.write_text("$path/mem_info_vram_used", "1073741824")?
+        std.sys.write_text("$path/fan1_input", "1074")?
+        std.sys.write_text("$path/fan1_max", "5500")?
+        let d = Device { name: "card3", kind: "GPU", model: "AMD", sensors: path.clone() }
+        gpu(mut d)
+        assert d.samples[0] == .Some(320)
+        assert d.rpm == .Some(1074) && d.max_rpm == .Some(5500)
+        assert d.vram[0] == .Some(500)
+        assert d.detail == "VRAM  1.0 / 2.0 GiB"
+        std.sys.write_text("$path/power/runtime_status", "suspended")?
+        gpu(mut d)
+        assert d.samples[1] == .None && d.detail == "Power state: suspended"
+        assert d.vram[1] == .None && d.rpm == .None
+        std.sys.write_text("$path/power/runtime_status", "active")?
+        std.sys.write_text("$path/fan1_input", "0")?
+        std.sys.write_text("$path/mem_info_vram_total", "0")?
+        gpu(mut d)
+        assert d.rpm == .Some(0) && d.vram[2] == .None
+        for i in 0..65u64 { gpu_point(mut d, .Some(i), .Some(1000 - i)) }
+        assert d.vram.len() == 60 && d.samples.len() == 60
+        assert d.vram[0] == .Some(995) && d.samples[0] == .Some(5)
+    }
+}
+
+test "CPU model uses the first nonempty model name and tolerates missing cpuinfo" {
+    assert model_name("processor : 0\nmodel : 12\nmodel name\t:   Example CPU  \nmodel name : Other") == "Example CPU"
+    assert model_name("model name :  \nmodel name : CPU 2") == "CPU 2"
+    assert model_name("") == "Processor"
+}

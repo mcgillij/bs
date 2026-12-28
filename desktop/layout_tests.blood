@@ -1,0 +1,194 @@
+namespace desktop
+
+test "full history fits both panels and stops drawing between samples" {
+    let s = monitor.State { overview: true, memory: .Some(monitor.Memory { used: 524288, total: 1048576 }) }
+    for i in 0..60u64 {
+        s.history.push(monitor.Point { cpu: .Some(i * 10), ram: .Some(500) })
+    }
+    let scene = ui.Scene.open<Msg>(320, 660.0, 490.0)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, frame)
+    let root = ui.key("root")
+    let panels = root.child("overview")
+    assert scene.rect_of(root.child("header").child("toggle")) is .Some(_)
+    for i in 0..2u64 {
+        let plot = scene.rect_of(panels.index(i).index(i).child("plot"))
+        assert plot is .Some(_)
+        if plot is .Some(r) {
+            assert r.w > 500.0 && r.x + r.w <= 660.0
+            assert r.h == 72.0 && r.y + r.h <= 490.0
+        }
+    }
+    assert scene.step_with(s, mut host, ui.OutlineText {}, frame) is .Idle
+}
+
+test "64 logical CPUs fit eight columns and stop presenting between samples" {
+    let s = filled_dashboard(64)
+    s.cpu_name = "AMD Ryzen Threadripper 9970X 32-Cores"
+    let scene = ui.Scene.open<Msg>(dashboard_capacity(s), 1380.0, 800.0)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, frame)
+    let grid = ui.key("root").child("dashboard").child("cores")
+    assert scene.rect_of(ui.key("root").child("summary").child("model")) is .Some(_)
+    for i in 0..64u64 {
+        let cell = grid.index(i / 8).index(i)
+        let plot = scene.rect_of(cell.child("history"))
+        assert plot is .Some(_)
+        if plot is .Some(r) {
+            assert r.w > 95.0 && r.h >= 31.0
+            assert r.x >= 0.0 && r.x + r.w <= 960.0
+            assert r.y >= 0.0 && r.y + r.h <= 800.0
+        }
+    }
+    let hardware = ui.key("root").child("dashboard").child("hardware")
+    for i in 1..6u64 {
+        let .Some(r) = scene.rect_of(hardware.index(i)) else { assert false; return }
+        assert r.x >= 975.0 && r.x + r.w <= 1380.0 && r.y + r.h <= 800.0
+    }
+    assert scene.step_with(s, mut host, ui.OutlineText {}, frame) is .Idle
+}
+
+test "narrow windows wrap four CPUs per row and allow vertical overflow" {
+    let s = filled_dashboard(64)
+    s.cpu_name = "AMD Ryzen Threadripper 9970X 32-Cores"
+    let scene = ui.Scene.open<Msg>(416, 560.0, 490.0)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, frame)
+    let grid = ui.key("root").child("dashboard").child("cores")
+    assert scene.rect_of(ui.key("root").child("model")) is .Some(_)
+    let .Some(cpu) = scene.rect_of(grid) else { assert false; return }
+    let hardware = ui.key("root").child("dashboard").child("hardware")
+    let .Some(cards) = scene.rect_of(hardware) else { assert false; return }
+    assert cpu.h > 100.0 && cards.y >= cpu.y + cpu.h && cards.y + cards.h <= 490.0
+    assert scene.rect_of(hardware.index(5).child("plot")) is .Some(_)
+    let first = scene.rect_of(grid.index(0).index(0))
+    let next = scene.rect_of(grid.index(1).index(4))
+    assert first is .Some(_) && next is .Some(_)
+    if first is .Some(a) && next is .Some(b) {
+        assert b.y >= a.y + a.h
+    }
+}
+
+test "ink header keeps controls in bounds and stays idle when paused" {
+    let s = filled_grid(8)
+    s.paused = true
+    for i in 0..60u64 {
+        s.history.push(monitor.Point { cpu: .Some(i * 16) })
+    }
+    for width in [560.0f32, 660.0f32, 830.0f32, 1060.0f32] {
+        let scene = ui.Scene.open<Msg>(320, width, 780.0)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, frame)
+        let head = ui.key("root").child("header")
+        let pulse = scene.rect_of(head.child("pulse"))
+        assert (pulse is .Some(_)) == (width >= 830.0)
+        let toggle = scene.rect_of(head.child("toggle"))
+        assert toggle is .Some(_)
+        if toggle is .Some(r) { assert r.x + r.w <= width }
+        assert scene.step_with(s, mut host, ui.OutlineText {}, frame) is .Idle
+    }
+}
+
+test "overview fits two GPUs and two drives with full chart histories" {
+    let s = filled_dashboard(64)
+    s.overview = true
+    let scene = ui.Scene.open<Msg>(416, 1060.0, 780.0)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, frame)
+    let grid = ui.key("root").child("overview")
+    for i in 0..6u64 {
+        let id = grid.index(i / 2).index(i)
+        if i == 2 || i == 3 {
+            assert scene.rect_of(id.child("metric").child("fan").child("gauge")) is .Some(_)
+        }
+        let panel = scene.rect_of(id)
+        assert panel is .Some(_)
+        if panel is .Some(r) {
+            assert r.x + r.w <= 1060.0 && r.y + r.h <= 780.0
+        }
+    }
+    assert scene.step_with(s, mut host, ui.OutlineText {}, frame) is .Idle
+}
+
+priv fn compact_action(mut s: monitor.State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if msg is .Switch { s.overview = false }
+    cmds
+}
+
+test "compact CPU meters fit the existing plot area and open per-CPU history" {
+    for width in [400.0f32, 560.0f32, 851.0f32, 852.0f32, 1060.0f32, 1600.0f32] {
+        let s = filled_grid(64)
+        s.overview = true
+        let scene = ui.Scene.open<Msg>(416, width, 540.0)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, frame)
+        let cpu = ui.key("root").child("overview").index(0).index(0)
+        let grid = cpu.child("compact")
+        let .Some(area) = scene.rect_of(grid) else { assert false; return }
+        assert area.h <= 48.1 && area.x + area.w <= width
+        let cols = compact_columns(64, area.w)
+        for i in 0..64u64 {
+            let .Some(r) = scene.rect_of(grid.index(i / cols).index(i)) else { assert false; return }
+            assert r.x >= area.x && r.x + r.w <= area.x + area.w + 0.1
+            assert r.y >= area.y && r.y + r.h <= area.y + area.h + 0.1
+            assert r.h >= 7.0 && r.w >= 15.0
+        }
+        assert scene.step_with(s, mut host, ui.OutlineText {}, frame) is .Idle
+        let .Some(first) = scene.rect_of(grid.index(0).index(0)) else { assert false; return }
+        let x = first.x + 1.0
+        let y = first.y + first.h / 2.0
+        scene.input_with(mut s, .Move { x, y }, frame, compact_action)
+        assert scene.step_with(s, mut host, ui.OutlineText {}, frame) is .Rebuild { .. }
+        scene.input_with(mut s, .Down { x, y }, frame, compact_action)
+        scene.input_with(mut s, .Up { x, y }, frame, compact_action)
+        assert !s.overview
+    }
+}
+
+priv fn rate_action(mut s: monitor.State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    assert msg is .Cycle
+    s.rate = s.rate.next()
+    cmds
+}
+
+test "rate button cycles without unpausing or sampling at narrow and wide widths" {
+    for width in [400.0f32, 560.0f32, 660.0f32, 830.0f32, 1060.0f32] {
+        let s = filled_grid(4)
+        s.paused = true
+        let scene = ui.Scene.open<Msg>(320, width, 520.0)
+        let host = ui.FakeShell {}
+        let head = ui.key("root").child("header")
+        assert s.rate.seconds() == 1
+        for seconds in [2i64, 5i64, 10i64, 30i64, 60i64, 100i64, 1i64] {
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, frame)
+            let .Some(button) = scene.rect_of(head.child("status")) else { assert false; return }
+            let .Some(toggle) = scene.rect_of(head.child("toggle")) else { assert false; return }
+            assert toggle.x + toggle.w <= width
+            let x = button.x + button.w / 2.0
+            let y = button.y + button.h / 2.0
+            scene.input_with(mut s, .Down { x, y }, frame, rate_action)
+            scene.input_with(mut s, .Up { x, y }, frame, rate_action)
+            assert s.rate.seconds() == seconds && s.paused && s.history.len() == 0
+        }
+    }
+}
+
+test "dashboard keeps GPU and disk cards beside dense CPU histories" {
+    let s = filled_dashboard(64)
+    s.devices.push(monitor.Device { name: "sda", kind: "HDD", model: "Rotating disk" })
+    s.devices.push(monitor.Device { name: "sdb", kind: "SSD", model: "Solid state disk" })
+    for width in [980.0f32, 1060.0f32, 1280.0f32] {
+        let scene = ui.Scene.open<Msg>(dashboard_capacity(s), width, 780.0)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, frame)
+        let pane = ui.key("root").child("dashboard")
+        let .Some(last) = scene.rect_of(pane.child("cores").index(7).index(63)) else { assert false; return }
+        assert last.y + last.h <= 780.0
+        let cards = pane.child("hardware")
+        for i in 1..8u64 {
+            let .Some(card) = scene.rect_of(cards.index(i)) else { assert false; return }
+            assert card.x >= last.x + last.w && card.x + card.w <= width
+        }
+        assert scene.rect_of(cards.index(2).child("metric").child("fan").child("gauge")) is .Some(_)
+    }
+}

@@ -1,0 +1,48 @@
+namespace desktop
+
+// The arc is relative to the driver's rated maximum, not the PWM setting.
+priv fn fan(d: monitor.Device, mut v: ui.View<Msg>) {
+    let .Some(rpm) = d.rpm else { return }
+    let amber = ui.Color.srgb(255, 190, 92, 1.0)
+    v.row("fan", ui.Box { w: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+        if d.max_rpm is .Some(limit) && limit > 0 {
+            v.canvas_static("gauge", ui.Size { w: 20.0, h: 20.0 }) { mut c =>
+                let center = ui.canvas.Pt { x: 10.0, y: 10.0 }
+                let base = ui.canvas.StrokeStyle { width: 2.2, ink: amber.with_alpha(0.22) }
+                c.arc(center, 8.0, 2.36, 7.07, base)
+                if rpm > 0 {
+                    c.ring(center, 8.0, 2.36, 7.07, rpm.to_f32() / limit.to_f32(),
+                        ui.canvas.StrokeStyle { width: 2.2, ink: amber })
+                }
+                for i in 0..3u64 {
+                    let a = i.to_f32() * 2.0944
+                    c.line(center, ui.canvas.Pt { x: 10.0 + 4.0 * a.cos(), y: 10.0 + 4.0 * a.sin() },
+                        ui.canvas.StrokeStyle { width: 1.8, ink: amber })
+                }
+            }
+        }
+        v.text("rpm", "$rpm RPM", v.style(ink(amber, 12.0)))
+    }
+}
+
+// Share the utilization axis. The dark underlay keeps the line legible
+// across bar tops. 60 tracks + 60 bars + two strokes per point fit in 256.
+priv fn vram_line(d: monitor.Device, mut c: ui.canvas.Ctx, step: f32, height: f32) {
+    let count = d.vram.len()
+    let stroke = ui.canvas.StrokeStyle { width: 1.8, ink: accent("Memory") }
+    let edge = ui.canvas.StrokeStyle { width: 3.6, ink: ground().with_alpha(0.85) }
+    let last: Option<ui.canvas.Pt> = .None
+    for i in 0..count {
+        let .Some(n) = d.vram[i] else {
+            last = .None
+            continue
+        }
+        let x = ((60 - count + i).to_f32() + 0.5) * step
+        let y = std.num.clamp(height * (1.0 - n.to_f32() / 1000.0), 1.0, height - 1.0)
+        let pt = ui.canvas.Pt { x, y }
+        let start = last ?? ui.canvas.Pt { x: x - step * 0.5, y }
+        c.line(start, pt, edge)
+        c.line(start, pt, stroke)
+        last = .Some(pt)
+    }
+}

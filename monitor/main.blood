@@ -1,0 +1,257 @@
+namespace monitor
+
+@derive(Copy)
+pub struct Cpu { pub total: u64, pub idle: u64 }
+
+@derive(Copy)
+pub struct Memory { pub used: u64, pub total: u64 }
+
+@derive(Copy)
+pub struct Point {
+    pub cpu: Option<u64> = .None
+    pub ram: Option<u64> = .None
+}
+
+pub struct Core {
+    pub id: u64
+    pub previous: Option<Cpu> = .None
+    pub samples: Vec<Option<u64>> = []
+    pub oldest: u64 = 0
+}
+
+// Read the bounded ring in chronological order, including the initial gap.
+pub fn Core.at(core: Core, index: u64) -> Option<u64> {
+    if index >= core.samples.len() { return .None }
+    core.samples[(core.oldest + index) % 60]
+}
+
+@derive(Copy, Eq)
+pub enum Rate { Sec1, Sec2, Sec5, Sec10, Sec30, Sec60, Sec100 }
+
+pub fn Rate.next(rate: Rate) -> Rate {
+    match rate {
+        .Sec1 => .Sec2
+        .Sec2 => .Sec5
+        .Sec5 => .Sec10
+        .Sec10 => .Sec30
+        .Sec30 => .Sec60
+        .Sec60 => .Sec100
+        .Sec100 => .Sec1
+    }
+}
+
+pub fn Rate.seconds(rate: Rate) -> i64 {
+    match rate {
+        .Sec1 => 1
+        .Sec2 => 2
+        .Sec5 => 5
+        .Sec10 => 10
+        .Sec30 => 30
+        .Sec60 => 60
+        .Sec100 => 100
+    }
+}
+
+pub fn Rate.label(rate: Rate) -> str {
+    match rate {
+        .Sec1 => "1 Hz"
+        .Sec2 => "0.5 Hz"
+        .Sec5 => "0.2 Hz"
+        .Sec10 => "0.1 Hz"
+        .Sec30 => "0.033 Hz"
+        .Sec60 => "0.017 Hz"
+        .Sec100 => "0.01 Hz"
+    }
+}
+
+pub struct State {
+    pub rate: Rate = .Sec1
+    pub cpu_name: str = "Processor"
+    pub devices: Vec<Device> = []
+    pub rss: Option<u64> = .None
+    pub discovered: bool = false
+    pub cores: Vec<Core> = []
+    pub swap: Option<Memory> = .None
+    pub overview: bool = false
+    pub previous: Option<Cpu> = .None
+    pub memory: Option<Memory> = .None
+    pub history: Vec<Point> = []
+    pub paused: bool = false
+}
+
+priv fn model_name(info: str) -> str {
+    for line in std.text.lines_views(info) {
+        let .Some(pair) = (try std.text.split_once(line, ":")).ok() else { continue }
+        if std.text.trim(pair.before) == "model name" {
+            let name = std.text.trim(pair.after)
+            if name != "" { return name }
+        }
+    }
+    "Processor"
+}
+
+pub fn State.live() -> State needs { std.sys.Fs } {
+    State { cpu_name: model_name(std.sys.Fs.read_text("/proc/cpuinfo") ?? "") }
+}
+
+priv fn number(s: str) -> Option<u64> {
+    (try std.num.parse_u64(s)).ok()
+}
+
+priv fn counters(fields: Vec<str>) -> Option<Cpu> {
+    if fields.len() < 9 { return .None }
+    let total: u64 = 0
+    let idle: u64 = 0
+    // Guest and guest_nice are already included in user and nice.
+    for i in 1..9u64 {
+        let .Some(n) = number(fields[i]) else { return .None }
+        if n > std.u64.MAX - total { return .None }
+        total += n
+        if i == 4 || i == 5 { idle += n }
+    }
+    .Some(Cpu { total, idle })
+}
+
+// Linux emits online logical CPUs in ID order. Merge by ID so a hotplug
+// cannot transfer a counter baseline or history to another CPU.
+priv fn read_cpus(mut s: State, data: str) -> Option<Cpu> {
+    let old = std.mem.replace(mut s.cores, Vec.with_capacity<Core>(s.cores.len()))
+    old.reverse()
+    let aggregate: Option<Cpu> = .None
+    for line in std.text.lines_views(data) {
+        if !std.text.starts_with(line, "cpu") { break }
+        let fields = std.text.split_whitespace(line)
+        if fields[0] == "cpu" {
+            aggregate = counters(fields)
+            continue
+        }
+        let .Some(id) = number(std.text.strip_prefix(fields[0], "cpu") ?? "") else { continue }
+        while old.len() > 0 && old[old.len() - 1].id < id {
+            let _ = old.pop() catch { std.NotFound {..} => break }
+        }
+        let core = if old.len() > 0 && old[old.len() - 1].id == id {
+            old.pop() ?? Core { id }
+        } else { Core { id } }
+        let current = counters(fields)
+        let value = usage(core.previous, current)
+        if core.samples.len() == 60 {
+            core.samples.set(core.oldest, value) catch { std.NotFound {..} => continue }
+            core.oldest = (core.oldest + 1) % 60
+        } else {
+            core.samples.push(value)
+        }
+        core.previous = current
+        s.cores.push(move core)
+    }
+    aggregate
+}
+
+priv fn parse_memory(data: str, swap: bool = false) -> Option<Memory> {
+    let size_key = if swap { "SwapTotal:" } else { "MemTotal:" }
+    let free_key = if swap { "SwapFree:" } else { "MemAvailable:" }
+    let total: Option<u64> = .None
+    let free: Option<u64> = .None
+    for line in std.text.lines_views(data) {
+        if std.text.starts_with(line, size_key) || std.text.starts_with(line, free_key) {
+            let fields = std.text.split_whitespace(line)
+            if fields.len() != 3 || fields[2] != "kB" { return .None }
+            let .Some(n) = number(fields[1]) else { return .None }
+            if fields[0] == size_key { total = .Some(n) } else { free = .Some(n) }
+            if total is .Some(size) && free is .Some(avail) {
+                if avail > size || (!swap && size == 0) { return .None }
+                return .Some(Memory { used: size - avail, total: size })
+            }
+        }
+    }
+    .None
+}
+
+// Store tenths of a percent.
+priv fn ratio(n: u64, d: u64) -> u64 {
+    (n.to_f64() / d.to_f64() * 1000.0 + 0.5).to_u64()
+}
+
+priv fn usage(before: Option<Cpu>, after: Option<Cpu>) -> Option<u64> {
+    let .Some(a) = before else { return .None }
+    let .Some(b) = after else { return .None }
+    if b.total <= a.total || b.idle < a.idle { return .None }
+    let elapsed = b.total - a.total
+    let idle = b.idle - a.idle
+    if idle > elapsed { return .None }
+    .Some(ratio(elapsed - idle, elapsed))
+}
+
+pub fn sample(mut s: State, devices: bool = true) needs { std.sys.Fs } {
+    if s.paused { return }
+    let stat = std.sys.Fs.read_text("/proc/stat") ?? ""
+    let cpu = read_cpus(mut s, stat)
+    let info = std.sys.Fs.read_text("/proc/meminfo") ?? ""
+    s.swap = parse_memory(info, true)
+    record(mut s, cpu, parse_memory(info))
+    if devices { sample_devices(mut s) }
+}
+
+pub fn toggle(mut s: State) {
+    s.paused = !s.paused
+    if !s.paused {
+        s.previous = .None
+        s.history.clear()
+        s.cores.clear()
+        s.devices.clear()
+        s.discovered = false
+    }
+}
+
+priv fn record(mut s: State, cpu: Option<Cpu>, memory: Option<Memory>) {
+    s.memory = memory
+    let ram: Option<u64> = .None
+    if s.memory is .Some(m) { ram = .Some(ratio(m.used, m.total)) }
+    if s.history.len() == 60 { let _ = s.history.remove(0) catch { std.NotFound {..} => return } }
+    s.history.push(Point { cpu: usage(s.previous, cpu), ram })
+    s.previous = cpu
+}
+
+pub fn percent(value: Option<u64>) -> str {
+    let .Some(n) = value else { return "—" }
+    "${n / 10}.${n % 10}%"
+}
+
+pub fn gib(kib: u64) -> str {
+    let tenth = (kib / 1024 * 10 + 512) / 1024
+    "${tenth / 10}.${tenth % 10}"
+}
+
+priv fn spark(s: State, cpu: bool) -> str {
+    let bars = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+    let out = std.bytes.Bytes.new()
+    for p in s.history {
+        let value = if cpu { p.cpu } else { p.ram }
+        if value is .Some(n) { out.push_str(bars[n * 7 / 1000]) }
+        else { out.push_str("·") }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    let s = State.live()
+    let devices = std.os.args().get_cloned(0) == .Some("--devices")
+    if devices { std.sys.Stdio.write_out("${s.cpu_name}\n")? }
+    let watch = std.os.args().get_cloned(0) == .Some("--watch")
+    loop {
+        sample(mut s, devices)
+        let p = s.history[s.history.len() - 1]
+        if watch {
+            let details = if s.memory is .Some(m) { "${gib(m.used)} / ${gib(m.total)} GiB" } else { "" }
+            std.sys.Stdio.write_out("\x1b[H\x1b[Jblood_storm   1 Hz   Ctrl+C to quit\n\nCPU      ${percent(p.cpu)}\n${spark(s, true)}\n\nMemory   ${percent(p.ram)}   $details\n${spark(s, false)}\n")?
+        } else {
+            std.sys.Stdio.write_out("CPU  ${percent(p.cpu)}  (${s.cores.len()} logical CPUs)    Memory  ${percent(p.ram)}\n")?
+            for d in s.devices {
+                let value = d.samples[d.samples.len() - 1]
+                let fan = if d.rpm is .Some(n) { "  $n RPM" } else { "" }
+                std.sys.Stdio.write_out("${d.kind} ${d.name} ${d.model} ${d.capacity}  ${percent(value)}  ${d.detail}  ${d.extra}$fan\n")?
+            }
+            if s.history.len() == 3 { break }
+        }
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
+}

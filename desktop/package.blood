@@ -1,0 +1,14 @@
+Package {
+    name: "desktop"
+    entry: "desktop.main"
+    ffi: .Some { value: Ffi {
+        symbols: ["blood_storm_tray_*"]
+        linux: Link { c_sources: ["tray.c"], libs: ["systemd"], c_flags: ["-std=c23"] }
+    } }
+    deps: [
+        Dep { name: "monitor" }
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

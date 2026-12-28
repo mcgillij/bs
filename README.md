@@ -1,0 +1,51 @@
+# blood_storm
+
+A Linux system monitor built with [Blood](https://github.com/anomalyco/blood). One executable gives you a desktop dashboard and a terminal view of per-core CPU load, RAM, swap, GPUs, and physical drives.
+
+![Dashboard with 64 logical CPU histories beside memory, two GPUs, and two NVMe drives](docs/images/dashboard.png)
+
+## Build and run
+
+Install [Blood v0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 19 or newer, Git, a Vulkan driver, and **wgpu-native v29**. On Arch Linux, the AUR package is `wgpu-native`. You also need development headers for libsystemd, Wayland, XCB, xkbcommon, FreeType, HarfBuzz, and Fontconfig. See the [Blood UI Linux requirements](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/ui/README.md).
+
+From the repository root, run the build once and choose either view.
+
+```sh
+./build.sh     # Fetch dependencies, run tests and checks, and build bs
+./bs           # Desktop
+./bs --tui     # Terminal
+```
+
+Keep `fonts/` beside `bs` for the desktop. Terminal mode needs the same shared libraries but runs without a graphical session.
+
+## Desktop
+
+**Dashboard** shows a history for each logical CPU. Switch to **Overview** for larger device charts and compact CPU meters. Click a meter to return to Dashboard. Click **LIVE** to change the refresh interval.
+
+![Overview with compact CPU meters, memory, GPU load and VRAM charts, and drive activity](docs/images/overview.png)
+
+GPU readings depend on driver support. On supported AMD cards, violet bars show GPU load and the cyan line tracks VRAM usage.
+
+### System tray
+
+![Tray icon at 0%, 25%, 50%, 75%, and 100% CPU load](docs/images/tray.png)
+
+The drop fills as CPU usage rises. With a compatible tray, closing the window hides it. Left-click the drop to hide or restore the window. Right-click for controls and **Quit**. Use `./bs --no-tray` to quit on close.
+
+## Terminal
+
+Run `./bs --tui` in a UTF-8 terminal. Use at least 40 × 6 cells. Wider windows show more history.
+
+![Terminal Dashboard with per-core sparklines, memory, GPU temperatures and fan speeds, and disk throughput](docs/images/tui.png)
+
+| Key | Action |
+| --- | --- |
+| Space | Pause or resume |
+| r | Cycle the refresh interval |
+| v | Switch between Dashboard and Overview |
+| ↑ / ↓ | Scroll |
+| q or Ctrl+C | Quit |
+
+## License
+
+[MIT](LICENCE). Bundled fonts use the SIL Open Font License. See [Anton](fonts/anton-OFL.txt) and [OpenMono](fonts/OpenMono-OFL.txt).

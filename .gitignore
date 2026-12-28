@@ -1,0 +1,23 @@
+# Project executable and default per-package Blood builds
+/bs
+/desktop/desktop
+/monitor/monitor
+ROADMAP.md
+
+# Local Blood build and database directories
+.blood/
+.blood-db/
+
+# Native objects, libraries and debug symbols
+*.o
+*.a
+*.so
+*.so.*
+*.dylib
+*.dSYM/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.obj

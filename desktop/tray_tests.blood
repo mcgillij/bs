@@ -1,0 +1,50 @@
+namespace desktop
+
+test "tray visibility requires a host and losing it restores the window" {
+    let app = Session { stats: monitor.State {}, fd: 42 }
+    process_action(mut app, 1, false)
+    assert !app.hidden
+    process_action(mut app, 1, true)
+    assert app.hidden && interval(app) == 10
+    process_action(mut app, 0, false)
+    assert !app.hidden && !app.ready && interval(app) == 1
+    process_action(mut app, 1, true)
+    process_action(mut app, -1, false)
+    assert app.fd == -1 && !app.hidden && !app.quit
+}
+
+test "tray commands preserve slow sampling, pause, resume, toggle and quit" {
+    let app = Session { stats: monitor.State { rate: .Sec30 } }
+    process_action(mut app, 1, true)
+    assert interval(app) == 30
+    process_action(mut app, 3, true)
+    assert interval(app) == 60
+    process_action(mut app, 2, true)
+    assert app.stats.paused && app.hidden
+    process_action(mut app, 2, true)
+    assert !app.stats.paused
+    process_action(mut app, 1, true)
+    assert !app.hidden
+    process_action(mut app, 4, true)
+    assert app.quit
+}
+
+test "tray tooltip reports samples and can omit metrics" {
+    let app = Session { stats: monitor.State {}, hidden: true }
+    app.stats.devices.push(monitor.Device { name: "card0", kind: "GPU", model: "AMD", samples: [.Some(90)] })
+    app.stats.history.push(monitor.Point { cpu: .Some(23), ram: .Some(457) })
+    assert tooltip(app) == "CPU  2.3%    RAM  45.7%\nGPU card0  9.0%\nEvery 10s"
+    app.show_metrics = false
+    assert tooltip(app) == "Every 10s"
+}
+
+test "drop follows the latest aggregate reading even without tooltip metrics" {
+    let app = Session { stats: monitor.State {}, show_metrics: false }
+    assert tray_cpu(app.stats) == 0
+    app.stats.history.push(monitor.Point { cpu: .Some(375), ram: .Some(900) })
+    assert tray_cpu(app.stats) == 375
+    monitor.toggle(mut app.stats)
+    assert tray_cpu(app.stats) == 375
+    monitor.toggle(mut app.stats)
+    assert tray_cpu(app.stats) == 0
+}

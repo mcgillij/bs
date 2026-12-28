@@ -1,0 +1,182 @@
+namespace monitor
+
+@derive(Copy)
+pub struct Counters { pub read: u64, pub written: u64, pub busy: u64, pub ns: u64 }
+
+pub struct Device {
+    pub name: str
+    pub model: str
+    pub kind: str
+    pub sensors: str = ""
+    pub rpm: Option<u64> = .None
+    pub max_rpm: Option<u64> = .None
+    pub vram: Vec<Option<u64>> = []
+    pub previous: Option<Counters> = .None
+    pub samples: Vec<Option<u64>> = []
+    pub detail: str = ""
+    pub extra: str = ""
+    pub capacity: str = ""
+}
+
+priv fn text_file(path: str) -> str needs { std.sys.Fs } {
+    std.text.trim(std.sys.Fs.read_text(path) ?? "")
+}
+
+priv fn attribute(path: str) -> Option<u64> needs { std.sys.Fs } {
+    number(text_file(path))
+}
+
+priv fn gpu_name(path: str) -> str needs { std.sys.Fs } {
+    let product = text_file("$path/product_name")
+    if product != "" { return product }
+    if text_file("$path/vendor") != "0x1002" { return "Graphics" }
+    let device = std.text.ascii_upper_str(std.text.strip_prefix(text_file("$path/device"), "0x") ?? "")
+    let rev = std.text.ascii_upper_str(std.text.strip_prefix(text_file("$path/revision"), "0x") ?? "")
+    let key = "$device,\t$rev,\t"
+    for line in std.text.lines_views(text_file("/usr/share/libdrm/amdgpu.ids")) {
+        if std.text.starts_with(line, key) { return std.text.strip_prefix(line, key) ?? "AMD" }
+    }
+    "AMD $device"
+}
+
+priv fn discover() -> Vec<Device> needs { std.sys.Fs } {
+    let out: Vec<Device> = []
+    for entry in std.sys.Fs.list("/sys/class/drm") ?? [] {
+        let name = entry.name.clone()
+        let suffix = std.text.strip_prefix(name, "card") ?? ""
+        if number(suffix) is .None { continue }
+        let path = "/sys/class/drm/$name/device"
+        let sensors = ""
+        for hw in std.sys.Fs.list("$path/hwmon") ?? [] {
+            sensors = "$path/hwmon/${hw.name}"
+            break
+        }
+        let slot = std.path.file_name(std.sys.Fs.read_link(path) ?? "") ?? ""
+        let model = gpu_name(path)
+        out.push(Device { name, kind: "GPU", model: "$model  $slot", sensors })
+    }
+    for entry in std.sys.Fs.list("/sys/block") ?? [] {
+        let name = entry.name.clone()
+        let path = "/sys/block/$name"
+        if !(std.sys.Fs.exists("$path/device") ?? false) || std.text.starts_with(name, "sr") { continue }
+        let kind = if std.text.starts_with(name, "nvme") { "NVMe" }
+            else if text_file("$path/queue/rotational") == "1" { "HDD" } else { "SSD" }
+        let sectors = attribute("$path/size")
+        let capacity = if sectors is .Some(n) { "${gib(n / 2)} GiB" } else { "—" }
+        out.push(Device { name, kind, model: text_file("$path/device/model"), capacity })
+    }
+    out.sort_by_key { d => d.name.clone() }
+    out
+}
+
+priv fn push_value(mut d: Device, value: Option<u64>) {
+    if d.samples.len() == 60 { let _ = d.samples.remove(0) catch { std.NotFound {..} => return } }
+    d.samples.push(value)
+}
+
+priv fn gpu_point(mut d: Device, load: Option<u64>, memory: Option<u64>) {
+    push_value(mut d, load)
+    if d.vram.len() == 60 { let _ = d.vram.remove(0) catch { std.NotFound {..} => return } }
+    d.vram.push(memory)
+}
+
+priv fn gpu(mut d: Device) needs { std.sys.Fs } {
+    let path = "/sys/class/drm/${d.name}/device"
+    d.rpm = .None
+    let status = text_file("$path/power/runtime_status")
+    if status == "suspended" || status == "suspending" || status == "resuming" {
+        d.detail = "Power state: $status"
+        d.extra = ""
+        gpu_point(mut d, .None, .None)
+        return
+    }
+    let busy = attribute("$path/gpu_busy_percent")
+    let load: Option<u64> = .None
+    if busy is .Some(n) && n <= 100 { load = .Some(n * 10) }
+    let total = attribute("$path/mem_info_vram_total")
+    let used = attribute("$path/mem_info_vram_used")
+    d.detail = "VRAM unavailable"
+    let memory: Option<u64> = .None
+    if total is .Some(t) && used is .Some(u) && t > 0 && u <= t {
+        memory = .Some(ratio(u, t))
+        d.detail = "VRAM  ${gib(u / 1024)} / ${gib(t / 1024)} GiB"
+    }
+    gpu_point(mut d, load, memory)
+    d.extra = ""
+    if d.sensors != "" {
+        d.rpm = attribute("${d.sensors}/fan1_input")
+        if d.rpm is .Some(_) && d.max_rpm is .None {
+            d.max_rpm = attribute("${d.sensors}/fan1_max")
+        }
+        if attribute("${d.sensors}/temp1_input") is .Some(temp) { d.extra = "${temp / 1000} °C" }
+        if attribute("${d.sensors}/power1_average") is .Some(power) {
+            d.extra = "${d.extra}  ${power / 1000000} W"
+        }
+    }
+}
+
+priv fn disk_stat(data: str, ns: u64) -> Option<Counters> {
+    let f = std.text.split_whitespace(data)
+    if f.len() < 10 { return .None }
+    let .Some(read) = number(f[2]) else { return .None }
+    let .Some(written) = number(f[6]) else { return .None }
+    let .Some(busy) = number(f[9]) else { return .None }
+    .Some(Counters { read, written, busy, ns })
+}
+
+// The kernel counts 512-byte sectors independent of device block size.
+priv fn rate(sectors: u64, ns: u64) -> str {
+    let kib = sectors.to_f64() * 500000000.0 / ns.to_f64()
+    if kib < 1024.0 { return "${kib.to_u64()} KiB/s" }
+    let n = (kib * 10.0 / 1024.0 + 0.5).to_u64()
+    "${n / 10}.${n % 10} MiB/s"
+}
+
+priv fn disk(mut d: Device, now: Option<Counters>) {
+    let previous = d.previous
+    d.previous = now
+    d.detail = "Read —"
+    d.extra = "Write —"
+    if previous is .Some(a) && now is .Some(b) && b.ns > a.ns &&
+        b.read >= a.read && b.written >= a.written && b.busy >= a.busy {
+        let ns = b.ns - a.ns
+        d.detail = "Read  ${rate(b.read - a.read, ns)}"
+        d.extra = "Write  ${rate(b.written - a.written, ns)}"
+        let busy = (b.busy - a.busy).to_f64() * 1000000000.0 / ns.to_f64()
+        push_value(mut d, .Some(std.num.min(1000.0, busy).to_u64()))
+    } else { push_value(mut d, .None) }
+}
+
+priv fn sample_devices(mut s: State) needs { std.sys.Fs } {
+    if s.paused { return }
+    s.rss = .None
+    for line in std.text.lines_views(text_file("/proc/self/status")) {
+        if std.text.starts_with(line, "VmRSS:") {
+            let fields = std.text.split_whitespace(line)
+            if fields.len() >= 2 { s.rss = number(fields[1]) }
+            break
+        }
+    }
+    if !s.discovered {
+        let fresh = discover()
+        for d in mut fresh {
+            for old in mut s.devices {
+                if d.name == old.name && d.kind == old.kind && d.model == old.model && d.capacity == old.capacity {
+                    std.mem.swap(mut d.samples, mut old.samples)
+                    std.mem.swap(mut d.vram, mut old.vram)
+                    d.previous = old.previous
+                    break
+                }
+            }
+        }
+        s.devices = move fresh
+        s.discovered = true
+    }
+    for d in mut s.devices {
+        if d.kind == "GPU" { gpu(mut d) }
+        else {
+            let data = text_file("/sys/block/${d.name}/stat")
+            disk(mut d, disk_stat(data, std.perf.now_ns()))
+        }
+    }
+}

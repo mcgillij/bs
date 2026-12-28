@@ -1,0 +1,103 @@
+namespace desktop
+
+@derive(Copy, Eq)
+pub enum Msg { Tick, Toggle, Switch, Cycle, Bus, Hide }
+
+priv fn shell(app: Session, mut sh: ui.app.Shell<u64, Msg>) {
+    let s = app.stats
+    let spec = ui.app.WindowSpec.standard(1380.0, 800.0)
+    spec.capacity = dashboard_capacity(s)
+    sh.window_with(1, "blood_storm", spec)
+    if app.fd >= 0 { sh.fd(app.fd, Msg.Bus) }
+    if app.ready { sh.on_close(Msg.Hide) }
+    if !s.paused { sh.every("sample", std.time.seconds(s.rate.seconds()), Msg.Tick) }
+}
+
+priv fn draw(_id: u64, s: monitor.State, mut v: ui.View<Msg>) {
+    let bg = v.style(ui.Style { bg: .Some(ground()) })
+    v.col("root", ui.Box { style: bg, h: .Fill, pad: ui.Insets.all(20.0), gap: 14.0 }) { mut v =>
+        header(s, mut v)
+        if s.overview {
+            overview(s, mut v)
+        } else {
+            dashboard(s, mut v)
+        }
+    }
+}
+
+priv fn window_draw(id: u64, app: Session, mut v: ui.View<Msg>) {
+    draw(id, app.stats, mut v)
+}
+
+priv fn update(mut app: Session, msg: Msg) needs { Tray, std.sys.Fs } {
+    match msg {
+        .Bus => {
+            let paused = app.stats.paused
+            pump(mut app, 0)
+            if paused && !app.stats.paused { monitor.sample(mut app.stats) }
+        }
+        .Hide => app.hidden = app.ready
+        .Cycle => app.stats.rate = app.stats.rate.next()
+        .Switch => {
+            app.stats.overview = !app.stats.overview
+            // Refresh inventory at the next scheduled sample, keeping histories.
+            app.stats.discovered = false
+        }
+        .Toggle => {
+            monitor.toggle(mut app.stats)
+            monitor.sample(mut app.stats)
+        }
+        .Tick => monitor.sample(mut app.stats)
+    }
+    publish(app)
+}
+
+priv fn window(mut app: Session, dir: str) -> u8 needs { ui.WindowHost, Tray, std.sys.Fs } {
+    let runner = ui.app.Runner.open<u64, Msg>()
+    defer runner.close()
+    runner.font(ui.FACE_USER, "$dir/fonts/openmono-kinky-400.woff2")
+    runner.font(ui.FACE_USER + 1, "$dir/fonts/anton.woff2")
+    runner.set_idle_wait_ms(2000)
+    while runner.next(mut app, shell, window_draw, { mut state, move msg, mut cmds =>
+        update(mut state, msg)
+        if state.hidden || state.quit { cmds.quit() }
+    }) {
+        if runner.open_error_count() > 0 { return 2 }
+    }
+    if runner.open_error_count() > 0 { return 2 }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args = std.os.args()
+    for arg in args {
+        if arg == "--tui" {
+            provide { std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+                return run_terminal()
+            }
+        }
+    }
+    if args.get_cloned(0) == .Some("--bench") {
+        benchmark() catch { std.sys.IoError {..} => return 1 }
+        return 0
+    }
+    let dir = std.path.parent(std.sys.Fs.read_link("/proc/self/exe") ?? "") ?? "."
+    provide { ui.WindowHost, Tray } {
+        let app = Session { stats: monitor.State.live() }
+        let use_tray = true
+        for arg in args {
+            if arg == "--no-tray" { use_tray = false }
+            if arg == "--no-tooltip" { app.show_metrics = false }
+        }
+        if use_tray { app.fd = Tray.open() }
+        defer Tray.close()
+        loop {
+            monitor.sample(mut app.stats)
+            publish(app)
+            let result = window(mut app, dir)
+            if result != 0 || app.quit || !app.hidden { return result }
+            background(mut app)
+            if app.quit { return 0 }
+        }
+    }
+}
