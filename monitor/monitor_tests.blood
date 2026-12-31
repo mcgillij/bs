@@ -27,12 +27,34 @@ test "history drops oldest and resume resets the CPU baseline" {
     for i in 0..65u64 {
         record(mut s, .Some(Cpu { total: i, idle: 0 }), .Some(Memory { used: i, total: 100 }))
     }
-    assert s.history.len() == 60
-    assert s.history[0].ram == .Some(50)
+    assert s.history.len() == 60 && s.oldest == 5
+    let oldest = s.at(0) ?? Point {}
+    assert oldest.ram == .Some(50)
     toggle(mut s)
     assert s.paused && s.history.len() == 60
     toggle(mut s)
-    assert !s.paused && s.history.len() == 0 && s.previous is .None
+    assert !s.paused && s.history.len() == 0 && s.oldest == 0 && s.previous is .None
+}
+
+test "aggregate ring preserves order, evicts oldest and keeps gaps" {
+    let s = State {}
+    for i in 0..75u64 {
+        let memory: Option<Memory> = if i == 70 { .None }
+            else { .Some(Memory { used: i, total: 100 }) }
+        let cpu: Option<Cpu> = if i == 71 { .None }
+            else { .Some(Cpu { total: i * 10, idle: 0 }) }
+        record(mut s, cpu, memory)
+    }
+    assert s.history.len() == 60 && s.oldest == 15
+    for k in 0..60u64 {
+        let i = k + 15
+        let point = s.at(k) ?? Point {}
+        if i == 70 { assert point.ram is .None }
+        else { assert point.ram == .Some(i * 10) }
+        if i == 71 || i == 72 { assert point.cpu is .None }
+        else { assert point.cpu == .Some(1000) }
+    }
+    assert s.at(60) is .None
 }
 
 test "missing readings break CPU deltas and recover independently" {
@@ -41,10 +63,12 @@ test "missing readings break CPU deltas and recover independently" {
     record(mut s, .Some(a), .None)
     record(mut s, .None, .Some(Memory { total: 10, used: 3 }))
     record(mut s, .Some(a), .None)
-    assert s.history[1].ram == .Some(300)
-    assert s.history[1].cpu == .None
-    assert s.history[2].ram == .None
-    assert s.history[2].cpu == .None
+    let second = s.at(1) ?? Point {}
+    let third = s.at(2) ?? Point {}
+    assert second.ram == .Some(300)
+    assert second.cpu == .None
+    assert third.ram == .None
+    assert third.cpu == .None
     assert spark(s, true) == "···"
 }
 
@@ -52,14 +76,14 @@ test "logical CPU histories follow sparse IDs across removal and return" {
     let s = State {}
     let _ = read_cpus(mut s, "cpu0 1 0 0 9 0 0 0 0\ncpu3 4 0 0 6 0 0 0 0\n")
     let _ = read_cpus(mut s, "cpu0 2 0 0 18 0 0 0 0\ncpu3 12 0 0 8 0 0 0 0\n")
-    assert s.cores[0].samples[1] == .Some(100)
-    assert s.cores[1].samples[1] == .Some(800)
+    assert s.cores[0].at(1) == .Some(100)
+    assert s.cores[1].at(1) == .Some(800)
     let _ = read_cpus(mut s, "cpu3 15 0 0 15 0 0 0 0\n")
     assert s.cores.len() == 1 && s.cores[0].id == 3
-    assert s.cores[0].samples[2] == .Some(300)
+    assert s.cores[0].at(2) == .Some(300)
     let _ = read_cpus(mut s, "cpu0 7 0 0 9 0 0 0 0\ncpu3 broken\n")
-    assert s.cores[0].samples[0] == .None
-    assert s.cores[1].samples[3] == .None
+    assert s.cores[0].at(0) == .None
+    assert s.cores[1].at(3) == .None
     for i in 0..65u64 {
         let _ = read_cpus(mut s, "cpu0 $i 0 0 $i 0 0 0 0\n")
     }
@@ -83,16 +107,36 @@ test "swap distinguishes unavailable from disabled" {
 test "storage throughput follows elapsed time, gaps and counter resets" {
     let d = Device { name: "sda", kind: "SSD", model: "" }
     disk(mut d, disk_stat("1 0 0 0 0 0 0 0 0 2 0", 0))
-    assert d.samples[0] == .None
+    assert d.at(0) == .None
     disk(mut d, disk_stat("2 0 4096 0 1 0 40 0 0 1002 0", 2000000000))
-    assert d.samples[1] == .Some(500)
+    assert d.at(1) == .Some(500)
     assert d.detail == "Read  1.0 MiB/s" && d.extra == "Write  10 KiB/s"
     disk(mut d, disk_stat("1 0 0 0 0 0 0 0 0 2 0", 3000000000))
-    assert d.samples[2] == .None
+    assert d.at(2) == .None
     disk(mut d, disk_stat("bad", 4000000000))
-    assert d.samples[3] == .None
+    assert d.at(3) == .None
     for i in 0..70u64 { push_value(mut d, .Some(i)) }
-    assert d.samples.len() == 60 && d.samples[0] == .Some(10)
+    assert d.samples.len() == 60 && d.oldest == 14 && d.at(0) == .Some(10)
+    assert d.at(59) == .Some(69) && d.at(60) is .None
+}
+
+test "device rings preserve order, evict oldest and keep gaps" {
+    let d = Device { name: "card0", kind: "GPU", model: "AMD" }
+    for i in 0..75u64 {
+        let load: Option<u64> = if i % 11 == 0 { .None } else { .Some(i) }
+        let memory: Option<u64> = if i % 13 == 0 { .None } else { .Some(2000 + i) }
+        gpu_point(mut d, load, memory)
+    }
+    assert d.samples.len() == 60 && d.vram.len() == 60
+    assert d.oldest == 15 && d.vram_oldest == 15
+    for k in 0..60u64 {
+        let i = k + 15
+        if i % 11 == 0 { assert d.at(k) is .None }
+        else { assert d.at(k) == .Some(i) }
+        if i % 13 == 0 { assert d.vram_at(k) is .None }
+        else { assert d.vram_at(k) == .Some(2000 + i) }
+    }
+    assert d.at(60) is .None && d.vram_at(60) is .None
 }
 
 test "GPU reports memory and busy time and skips suspended devices" {
@@ -106,22 +150,22 @@ test "GPU reports memory and busy time and skips suspended devices" {
         std.sys.write_text("$path/fan1_max", "5500")?
         let d = Device { name: "card3", kind: "GPU", model: "AMD", sensors: path.clone() }
         gpu(mut d)
-        assert d.samples[0] == .Some(320)
+        assert d.at(0) == .Some(320)
         assert d.rpm == .Some(1074) && d.max_rpm == .Some(5500)
-        assert d.vram[0] == .Some(500)
+        assert d.vram_at(0) == .Some(500)
         assert d.detail == "VRAM  1.0 / 2.0 GiB"
         std.sys.write_text("$path/power/runtime_status", "suspended")?
         gpu(mut d)
-        assert d.samples[1] == .None && d.detail == "Power state: suspended"
-        assert d.vram[1] == .None && d.rpm == .None
+        assert d.at(1) == .None && d.detail == "Power state: suspended"
+        assert d.vram_at(1) == .None && d.rpm == .None
         std.sys.write_text("$path/power/runtime_status", "active")?
         std.sys.write_text("$path/fan1_input", "0")?
         std.sys.write_text("$path/mem_info_vram_total", "0")?
         gpu(mut d)
-        assert d.rpm == .Some(0) && d.vram[2] == .None
+        assert d.rpm == .Some(0) && d.vram_at(2) == .None
         for i in 0..65u64 { gpu_point(mut d, .Some(i), .Some(1000 - i)) }
         assert d.vram.len() == 60 && d.samples.len() == 60
-        assert d.vram[0] == .Some(995) && d.samples[0] == .Some(5)
+        assert d.vram_at(0) == .Some(995) && d.at(0) == .Some(5)
     }
 }
 
@@ -129,4 +173,107 @@ test "CPU model uses the first nonempty model name and tolerates missing cpuinfo
     assert model_name("processor : 0\nmodel : 12\nmodel name\t:   Example CPU  \nmodel name : Other") == "Example CPU"
     assert model_name("model name :  \nmodel name : CPU 2") == "CPU 2"
     assert model_name("") == "Processor"
+}
+
+test "failed or empty /proc/stat keeps per-CPU history as gaps" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/proc")?
+        std.sys.write_text("/proc/meminfo", "MemTotal: 100 kB\nMemAvailable: 50 kB\n")?
+        std.sys.write_text("/proc/stat", "cpu  10 0 0 10 0 0 0 0\ncpu0 5 0 0 5 0 0 0 0\ncpu1 5 0 0 5 0 0 0 0\n")?
+        let s = State {}
+        sample(mut s, false)
+        assert s.cores.len() == 2 && s.cores[0].id == 0 && s.cores[1].id == 1
+        std.sys.write_text("/proc/stat", "cpu  30 0 0 20 0 0 0 0\ncpu0 15 0 0 5 0 0 0 0\ncpu1 15 0 0 15 0 0 0 0\n")?
+        sample(mut s, false)
+        assert s.cores[0].at(1) == .Some(1000)
+        assert s.cores[1].at(1) == .Some(500)
+        std.sys.Fs.remove("/proc/stat")?
+        sample(mut s, false)
+        assert s.cores.len() == 2 && s.cores[0].id == 0 && s.cores[1].id == 1
+        assert s.cores[0].samples.len() == 3 && s.cores[0].at(2) == .None
+        assert s.cores[1].samples.len() == 3 && s.cores[1].at(2) == .None
+        std.sys.write_text("/proc/stat", "")?
+        sample(mut s, false)
+        assert s.cores.len() == 2 && s.cores[0].samples.len() == 4 && s.cores[0].at(3) == .None
+        assert s.cores[1].samples.len() == 4 && s.cores[1].at(3) == .None
+        std.sys.write_text("/proc/stat", "intr 1\nctxt 2\n")?
+        sample(mut s, false)
+        assert s.cores.len() == 2 && s.cores[0].samples.len() == 5 && s.cores[0].at(4) == .None
+        std.sys.write_text("/proc/stat", "cpu  50 0 0 30 0 0 0 0\ncpu0 20 0 0 10 0 0 0 0\ncpu1 30 0 0 20 0 0 0 0\n")?
+        sample(mut s, false)
+        assert s.cores.len() == 2 && s.cores[0].samples.len() == 6
+        assert s.cores[0].at(5) == .None
+        std.sys.write_text("/proc/stat", "cpu  70 0 0 40 0 0 0 0\ncpu0 30 0 0 10 0 0 0 0\ncpu1 40 0 0 30 0 0 0 0\n")?
+        sample(mut s, false)
+        assert s.cores[0].at(6) == .Some(1000)
+        assert s.cores[1].at(6) == .Some(500)
+    }
+}
+
+test "GPU hwmon selection sorts, filters and prefers sensor nodes" {
+    provide { std.sys.MemFs } {
+        let base = "/sys/class/drm/card0/device"
+        std.sys.Fs.make_dir_all("$base/hwmon/hwmon0")?
+        std.sys.Fs.make_dir_all("$base/hwmon/hwmon2")?
+        std.sys.Fs.make_dir_all("$base/hwmon/hwmon10")?
+        std.sys.Fs.make_dir_all("$base/hwmon/not_hwmon")?
+        std.sys.write_text("$base/hwmon/hwmon10/temp1_input", "45000")?
+        std.sys.write_text("$base/hwmon/hwmon2/fan1_input", "1200")?
+        std.sys.write_text("$base/hwmon/not_hwmon/fan1_input", "99")?
+        let card1 = "/sys/class/drm/card1/device"
+        std.sys.Fs.make_dir_all("$card1/hwmon/hwmon3")?
+        let found = discover()
+        assert found.len() == 2
+        assert found[0].name == "card0" && found[0].sensors == "$base/hwmon/hwmon10"
+        assert found[1].name == "card1" && found[1].sensors == "$card1/hwmon/hwmon3"
+    }
+}
+
+test "GPU fan max ignores missing or zero values and refreshes" {
+    provide { std.sys.MemFs } {
+        let sensors = "/sys/class/drm/card1/device/hwmon/hwmon1"
+        std.sys.Fs.make_dir_all(sensors)?
+        std.sys.write_text("$sensors/fan1_input", "1200")?
+        let d = Device { name: "card1", kind: "GPU", model: "AMD", sensors: sensors.clone() }
+        gpu(mut d)
+        assert d.rpm == .Some(1200) && d.max_rpm == .None
+        std.sys.write_text("$sensors/fan1_max", "0")?
+        gpu(mut d)
+        assert d.max_rpm == .None
+        std.sys.write_text("$sensors/fan1_max", "5500")?
+        gpu(mut d)
+        assert d.max_rpm == .Some(5500)
+        std.sys.write_text("$sensors/fan1_max", "6000")?
+        gpu(mut d)
+        assert d.max_rpm == .Some(6000)
+    }
+}
+
+test "device refresh picks up hotplug and preserves surviving history" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/proc/self")?
+        std.sys.Fs.make_dir_all("/sys/class/drm/card0/device/power")?
+        std.sys.Fs.make_dir_all("/sys/block/sda/device")?
+        std.sys.Fs.make_dir_all("/sys/block/sda/queue")?
+        std.sys.write_text("/sys/block/sda/queue/rotational", "1")?
+        std.sys.write_text("/sys/class/drm/card0/device/gpu_busy_percent", "25")?
+        std.sys.write_text("/proc/self/status", "VmRSS: 42 kB\n")?
+        let s = State {}
+        sample_devices(mut s)
+        assert s.devices.len() == 2 && s.discovered && s.scan_age == 0
+        assert s.devices[0].name == "card0" && s.devices[0].kind == "GPU"
+        assert s.devices[0].samples.len() == 1 && s.devices[0].at(0) == .Some(250)
+        assert s.devices[1].name == "sda" && s.devices[1].kind == "HDD"
+        std.sys.Fs.remove_tree("/sys/block/sda")?
+        std.sys.Fs.make_dir_all("/sys/block/sdb/device")?
+        std.sys.Fs.make_dir_all("/sys/block/sdb/queue")?
+        std.sys.write_text("/sys/block/sdb/queue/rotational", "0")?
+        for _ in 0..14u64 { sample_devices(mut s) }
+        assert s.devices.len() == 2 && s.devices[1].name == "sda"
+        sample_devices(mut s)
+        assert s.devices.len() == 2
+        assert s.devices[0].name == "card0" && s.devices[0].kind == "GPU"
+        assert s.devices[0].samples.len() == 16 && s.devices[0].at(0) == .Some(250)
+        assert s.devices[1].name == "sdb" && s.devices[1].kind == "SSD"
+    }
 }

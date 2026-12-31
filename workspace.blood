@@ -1,4 +1,3 @@
 Workspace {
     members: ["monitor", "desktop"]
-    grants: [Grant { via: ["tui", "terminal"], caps: [.Env], allow_ffi: true }]
 }

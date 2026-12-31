@@ -4,16 +4,17 @@ test "terminal fits 64 CPUs and four devices at 80 by 24" {
     let app = Console { stats: filled_dashboard(64) }
     let screen = tui.TestApp.new<u8>(80, 24)
     let _ = screen.draw { mut v => console_draw(app, mut v) }
-    assert screen.contains("Dashboard") && screen.contains("LIVE / 1s")
+    assert screen.contains("Dashboard") && screen.contains("LIVE / 1 Hz · 1s")
     assert screen.contains("CPU") && screen.contains("RAM")
     assert screen.contains("GPU device0") && screen.contains("1074 RPM")
     assert screen.contains("NVMe device3") && screen.contains("q quit")
+    assert screen.contains("PgUp/PgDn") && screen.contains("Home/End")
     assert term_rows(app.stats, 80) == 19
     app.stats.overview = true
     app.stats.paused = true
     app.stats.rate = .Sec100
     let _ = screen.draw { mut v => console_draw(app, mut v) }
-    assert screen.contains("Overview") && screen.contains("PAUSED / 100s")
+    assert screen.contains("Overview") && screen.contains("PAUSED / 0.01 Hz · 100s")
     assert screen.contains("CPU 0") && screen.contains("space resume")
     assert term_rows(app.stats, 80) == 9
 }
@@ -23,7 +24,164 @@ test "terminal scrolls to the last drive and handles tiny windows" {
     let small = tui.TestApp.new<u8>(40, 6)
     let _ = small.draw { mut v => console_draw(app, mut v) }
     assert small.contains("NVMe device3")
+    assert small.contains("PgUp/PgDn") && small.contains("Home/End")
     let tiny = tui.TestApp.new<u8>(30, 4)
     let _ = tiny.draw { mut v => console_draw(app, mut v) }
     assert tiny.contains("Resize")
+}
+
+test "terminal keeps live and paused mode visible at narrow widths" {
+    let s = filled_grid(4)
+    assert term_mode(s) == "LIVE"
+    assert term_rate_text(s, 40) == ""
+    assert term_rate_text(s, 44) == " / 1 Hz"
+    assert term_rate_text(s, 56) == " / 1 Hz · 1s"
+    s.rate = .Sec100
+    s.paused = true
+    assert term_mode(s) == "PAUSED"
+    assert term_rate_text(s, 40) == ""
+    assert term_rate_text(s, 44) == " / 0.01 Hz"
+    assert term_rate_text(s, 56) == " / 0.01 Hz · 100s"
+    for width in [40u16, 43u16, 44u16, 55u16, 56u16, 80u16] {
+        let screen = tui.TestApp.new<u8>(width, 10)
+        let app = Console { stats: filled_grid(4) }
+        app.stats.rate = .Sec100
+        app.stats.paused = true
+        let _ = screen.draw { mut v => console_draw(app, mut v) }
+        assert screen.contains("PAUSED")
+        assert !screen.contains("LIVE")
+        if width >= 44 { assert screen.contains("0.01 Hz") } else { assert !screen.contains("Hz") }
+        if width >= 56 { assert screen.contains("100s") }
+    }
+    s.paused = false
+    let live = tui.TestApp.new<u8>(40, 10)
+    let app = Console { stats: s }
+    let _ = live.draw { mut v => console_draw(app, mut v) }
+    assert live.contains("LIVE") && !live.contains("PAUSED")
+}
+
+test "terminal styles live and paused modes distinctly" {
+    let paused_stats = monitor.State {}
+    paused_stats.paused = true
+    let paused = tui.TestApp.new<u8>(80, 10)
+    let app = Console { stats: paused_stats }
+    let _ = paused.draw { mut v => console_draw(app, mut v) }
+    assert paused.ansi_str().contains("4;38;2;255;202;80mPAUSED")
+    let live_stats = monitor.State {}
+    let live = tui.TestApp.new<u8>(80, 10)
+    let app2 = Console { stats: live_stats }
+    let _ = live.draw { mut v => console_draw(app2, mut v) }
+    assert live.ansi_str().contains("38;2;255;72;93mLIVE")
+    assert !live.ansi_str().contains("255;202;80")
+}
+
+test "terminal highlights hot cores and devices with bold hot styling" {
+    let cool_stats = filled_dashboard(4)
+    for i in 0..4u64 {
+        cool_stats.cores[i].samples[59] = .Some(100)
+        cool_stats.devices[i].samples[59] = .Some(100)
+    }
+    cool_stats.overview = true
+    let cool = tui.TestApp.new<u8>(80, 24)
+    let app = Console { stats: cool_stats }
+    let _ = cool.draw { mut v => console_draw(app, mut v) }
+    assert !cool.ansi_str().contains("38;2;255;154;155")
+
+    let hot_core_stats = filled_dashboard(4)
+    for i in 0..4u64 {
+        hot_core_stats.cores[i].samples[59] = .Some(100)
+        hot_core_stats.devices[i].samples[59] = .Some(100)
+    }
+    hot_core_stats.overview = true
+    hot_core_stats.cores[0].samples[59] = .Some(900)
+    let hot_core = tui.TestApp.new<u8>(80, 24)
+    let app_core = Console { stats: hot_core_stats }
+    let _ = hot_core.draw { mut v => console_draw(app_core, mut v) }
+    assert hot_core.ansi_str().contains("1;38;2;255;154;155m")
+    assert hot_core.contains("CPU 0")
+
+    let cool_dev_stats = filled_dashboard(4)
+    for i in 0..4u64 {
+        cool_dev_stats.cores[i].samples[59] = .Some(100)
+        cool_dev_stats.devices[i].samples[59] = .Some(100)
+    }
+    let cool_dev = tui.TestApp.new<u8>(80, 24)
+    let app_cool_dev = Console { stats: cool_dev_stats }
+    let _ = cool_dev.draw { mut v => console_draw(app_cool_dev, mut v) }
+    assert !cool_dev.ansi_str().contains("38;2;255;154;155")
+
+    let hot_dev_stats = filled_dashboard(4)
+    for i in 0..4u64 {
+        hot_dev_stats.cores[i].samples[59] = .Some(100)
+        hot_dev_stats.devices[i].samples[59] = .Some(100)
+    }
+    hot_dev_stats.devices[0].samples[59] = .Some(900)
+    let hot_dev = tui.TestApp.new<u8>(80, 24)
+    let app_hot_dev = Console { stats: hot_dev_stats }
+    let _ = hot_dev.draw { mut v => console_draw(app_hot_dev, mut v) }
+    assert hot_dev.ansi_str().contains("1;38;2;255;154;155m")
+    assert hot_dev.contains("GPU device0") && hot_dev.contains("90.0%")
+
+    assert load_hot(800) && !load_hot(799)
+    assert load_warm(400) && !load_warm(399)
+    assert term_load_color(900, term_color("CPU")) == term_hot_color()
+    assert term_load_color(400, term_color("CPU")) == term_warm_color()
+    assert term_load_color(100, term_color("CPU")) == term_color("CPU")
+}
+
+priv fn term_key_event(code: u32) -> terminal.Event {
+    terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS, key: code, us_key: Option<u32>.None }
+}
+
+test "terminal paging home end and scroll clamping" {
+    let app = Console { stats: filled_dashboard(64) }
+    let width = 80u64
+    let height = 10u64
+    assert term_visible(height) == 6u64
+    assert term_page(height) == 6u64
+    assert term_max_offset(app.stats, width, height) == 13u64
+    assert term_clamp_offset(100, app.stats, width, height) == 13u64
+    assert term_clamp_offset(100, app.stats, width, 24u64) == 0u64
+    assert term_handle_key(mut app, term_key_event(terminal.KEY_PAGE_DOWN), 0u64, width, height)
+    assert app.offset == 6u64
+    assert term_handle_key(mut app, term_key_event(terminal.KEY_PAGE_DOWN), 0u64, width, height)
+    assert app.offset == 12u64
+    assert term_handle_key(mut app, term_key_event(terminal.KEY_PAGE_DOWN), 0u64, width, height)
+    assert app.offset == 13u64
+    assert term_handle_key(mut app, term_key_event(terminal.KEY_DOWN), 0u64, width, height)
+    assert app.offset == 13u64
+    assert term_handle_key(mut app, term_key_event(terminal.KEY_PAGE_UP), 0u64, width, height)
+    assert app.offset == 7u64
+    assert term_handle_key(mut app, term_key_event(terminal.KEY_PAGE_UP), 0u64, width, height)
+    assert app.offset == 1u64
+    assert term_handle_key(mut app, term_key_event(terminal.KEY_PAGE_UP), 0u64, width, height)
+    assert app.offset == 0u64
+    assert term_handle_key(mut app, term_key_event(terminal.KEY_END), 0u64, width, height)
+    assert app.offset == 13u64
+    assert term_handle_key(mut app, term_key_event(terminal.KEY_HOME), 0u64, width, height)
+    assert app.offset == 0u64
+    assert term_handle_key(mut app, term_key_event(terminal.KEY_UP), 0u64, width, height)
+    assert app.offset == 0u64
+    assert term_handle_key(mut app, term_key_event(terminal.KEY_END), 0u64, width, height)
+    assert app.offset == 13u64
+    assert term_handle_key(mut app, term_key_event('v'), 0u64, width, height)
+    assert app.stats.overview && app.offset == 0u64
+    let old_rate = app.stats.rate
+    assert term_handle_key(mut app, term_key_event('r'), 5_000_000_000u64, width, height)
+    assert app.stats.rate == old_rate.next()
+    assert app.deadline == 5_000_000_000u64 + app.stats.rate.seconds().to_u64() * 1000000000
+    assert term_handle_key(mut app, term_key_event(' '), 0u64, width, height)
+    assert app.stats.paused
+    assert !term_handle_key(mut app, term_key_event('z'), 0u64, width, height)
+}
+
+test "terminal sets and restores title" {
+    assert term_config().title == "blood_storm"
+    let app = Console { stats: filled_grid(4) }
+    let screen = tui.TestApp.new<u8>(80, 24)
+    screen.rt.set_title("blood_storm")
+    let _ = screen.draw { mut v => console_draw(app, mut v) }
+    assert screen.ansi_str().contains("\u{1b}]2;blood_storm\u{1b}\\")
+    term_restore_title(mut screen.rt, 0u64, app)
+    assert screen.ansi_str().contains("\u{1b}]2;\u{1b}\\")
 }

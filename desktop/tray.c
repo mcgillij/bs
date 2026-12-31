@@ -295,6 +295,28 @@ int32_t blood_storm_tray_next(uint64_t timeout_ms) {
     return -1;
 }
 
+// Copy a tooltip into the fixed buffer. Oversized updates are truncated at a
+// valid UTF-8 boundary and marked with an ASCII ellipsis, so they still update
+// the stored value instead of being silently ignored.
+static size_t set_tooltip_text(char *out, size_t cap, const uint8_t *text, size_t len) {
+    size_t limit = cap - 1;
+    if (len <= limit) {
+        if (len) memcpy(out,text,len);
+        out[len] = 0;
+        return len;
+    }
+    size_t suffix = 3;
+    size_t take = limit > suffix ? limit - suffix : 0;
+    while (take > 0 && (text[take] & 0xc0) == 0x80) take--;
+    if (take) memcpy(out,text,take);
+    if (limit >= suffix) {
+        memcpy(out + take,"...",suffix);
+        take += suffix;
+    }
+    out[take] = 0;
+    return take;
+}
+
 void blood_storm_tray_update(int32_t hide, int32_t pause, int64_t seconds, int64_t next, uint64_t cpu,
                      const uint8_t *text, size_t len) {
     if (!bus) return;
@@ -317,9 +339,10 @@ void blood_storm_tray_update(int32_t hide, int32_t pause, int64_t seconds, int64
         strcpy(rate,value);
         sd_bus_emit_signal(bus,MENU,DBM,"LayoutUpdated","ui",++revision,0);
     }
-    if (len < sizeof tooltip && (strlen(tooltip) != len || memcmp(text,tooltip,len))) {
-        memcpy(tooltip,text,len);
-        tooltip[len] = 0;
+    char next_tooltip[sizeof tooltip];
+    size_t length = set_tooltip_text(next_tooltip,sizeof next_tooltip,text,len);
+    if (strlen(tooltip) != length || (length && memcmp(next_tooltip,tooltip,length))) {
+        memcpy(tooltip,next_tooltip,length + 1);
         if (registered) {
             sd_bus_emit_properties_changed(bus,ITEM,SNI,"ToolTip",NULL);
             sd_bus_emit_signal(bus,ITEM,SNI,"NewToolTip","");

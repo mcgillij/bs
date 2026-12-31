@@ -87,7 +87,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let use_tray = true
         for arg in args {
             if arg == "--no-tray" { use_tray = false }
-            if arg == "--no-tooltip" { app.show_metrics = false }
+            if arg == "--no-tray-metrics" { app.show_metrics = false }
         }
         if use_tray { app.fd = Tray.open() }
         defer Tray.close()

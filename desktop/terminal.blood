@@ -6,8 +6,12 @@ priv struct Console {
     deadline: u64 = 0
 }
 
+priv fn term_config() -> tui.RunConfig {
+    tui.RunConfig { mouse: false, probes: false, kitty: false, title: "blood_storm" }
+}
+
 priv fn run_terminal() -> u8 needs { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
-    let config = tui.RunConfig { mouse: false, probes: false, kitty: false }
+    let config = term_config()
     let h = tui.open_host(config)
     defer { let _ = terminal.Host.close(move h) }
     if !h.is_tty() {
@@ -19,6 +23,10 @@ priv fn run_terminal() -> u8 needs { std.sys.Host, std.os.Libc, std.os.ExitClean
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
     let app = Console { stats: monitor.State.live() }
+    defer {
+        term_restore_title(mut rt, h.now(), app)
+        let _ = rt.flush(mut h)
+    }
     let scratch: [u8; 4096] = [0; 4096]
     let events = Vec.with_capacity<terminal.Event>(16)
     while h.is_tty() {
@@ -29,9 +37,7 @@ priv fn run_terminal() -> u8 needs { std.sys.Host, std.os.Libc, std.os.ExitClean
             rt.mark_dirty()
         }
         if rt.is_dirty() {
-            let rows = term_rows(app.stats, rt.cols.to_u64())
-            let visible = std.num.max(4u64, rt.rows.to_u64()) - 4
-            app.offset = std.num.min(app.offset, std.num.max(rows, visible) - visible)
+            app.offset = term_clamp_offset(app.offset, app.stats, rt.cols.to_u64(), rt.rows.to_u64())
             let _ = rt.render(now) { mut v => console_draw(app, mut v) }
             if !rt.flush(mut h) { return 1 }
         }
@@ -43,34 +49,119 @@ priv fn run_terminal() -> u8 needs { std.sys.Host, std.os.Libc, std.os.ExitClean
         rt.step_bytes(scratch[0..0], h.now(), mut events)
         for ev in events {
             if tui.matches_chord(tui.chord('q', 0), ev) || tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), ev) { return 0 }
-            if tui.matches_chord(tui.chord(' ', 0), ev) {
-                monitor.toggle(mut app.stats)
-                app.deadline = 0
-            } else if tui.matches_chord(tui.chord('r', 0), ev) {
-                app.stats.rate = app.stats.rate.next()
-                app.deadline = h.now() + app.stats.rate.seconds().to_u64() * 1000000000
-            } else if tui.matches_chord(tui.chord('v', 0), ev) {
-                app.stats.overview = !app.stats.overview
-                app.stats.discovered = false
-                app.offset = 0
-            } else if tui.matches_chord(tui.chord(terminal.KEY_DOWN, 0), ev) {
-                app.offset += 1
-            } else if tui.matches_chord(tui.chord(terminal.KEY_UP, 0), ev) {
-                if app.offset > 0 { app.offset -= 1 }
-            } else { continue }
-            rt.mark_dirty()
+            if term_handle_key(mut app, ev, h.now(), rt.cols.to_u64(), rt.rows.to_u64()) {
+                rt.mark_dirty()
+            }
         }
     }
     0
 }
 
-priv fn term_color(kind: str) -> tui.Color {
-    if kind == "Memory" { return tui.Color.rgb(73, 207, 253) }
-    if kind == "GPU" { return tui.Color.rgb(185, 141, 255) }
-    if kind == "NVMe" { return tui.Color.rgb(69, 225, 170) }
-    if kind == "SSD" { return tui.Color.rgb(255, 202, 80) }
-    if kind == "HDD" { return tui.Color.rgb(255, 145, 89) }
-    tui.Color.rgb(255, 72, 93)
+priv fn term_visible(height: u64) -> u64 {
+    std.num.max(4u64, height) - 4
+}
+
+priv fn term_page(height: u64) -> u64 {
+    std.num.max(1u64, term_visible(height))
+}
+
+priv fn term_max_offset(s: monitor.State, width: u64, height: u64) -> u64 {
+    let rows = term_rows(s, width)
+    let visible = term_visible(height)
+    std.num.max(rows, visible) - visible
+}
+
+priv fn term_clamp_offset(offset: u64, s: monitor.State, width: u64, height: u64) -> u64 {
+    std.num.min(offset, term_max_offset(s, width, height))
+}
+
+priv fn term_handle_key(mut app: Console, ev: terminal.Event, now: u64, width: u64, height: u64) -> bool {
+    let max_offset = term_max_offset(app.stats, width, height)
+    let page = term_page(height)
+    app.offset = std.num.min(app.offset, max_offset)
+    if tui.matches_chord(tui.chord(' ', 0), ev) {
+        monitor.toggle(mut app.stats)
+        app.deadline = 0
+        return true
+    }
+    if tui.matches_chord(tui.chord('r', 0), ev) {
+        app.stats.rate = app.stats.rate.next()
+        app.deadline = now + app.stats.rate.seconds().to_u64() * 1000000000
+        return true
+    }
+    if tui.matches_chord(tui.chord('v', 0), ev) {
+        app.stats.overview = !app.stats.overview
+        app.stats.discovered = false
+        app.offset = 0
+        return true
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_DOWN, 0), ev) {
+        app.offset = std.num.min(app.offset + 1, max_offset)
+        return true
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_UP, 0), ev) {
+        if app.offset > 0 { app.offset -= 1 }
+        return true
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_PAGE_DOWN, 0), ev) {
+        app.offset = std.num.min(app.offset + page, max_offset)
+        return true
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_PAGE_UP, 0), ev) {
+        app.offset = if app.offset > page { app.offset - page } else { 0 }
+        return true
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_HOME, 0), ev) {
+        app.offset = 0
+        return true
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_END, 0), ev) {
+        app.offset = max_offset
+        return true
+    }
+    false
+}
+
+priv fn term_restore_title(mut rt: tui.Runtime<u8>, now: u64, app: Console) {
+    rt.set_title("")
+    let _ = rt.render(now) { mut v => console_draw(app, mut v) }
+}
+
+priv fn term_color(kind: str) -> ui.tokens.PackedColor {
+    if kind == "Memory" { return ui.tokens.PackedColor.rgb(73, 207, 253) }
+    if kind == "GPU" { return ui.tokens.PackedColor.rgb(185, 141, 255) }
+    if kind == "NVMe" { return ui.tokens.PackedColor.rgb(69, 225, 170) }
+    if kind == "SSD" { return ui.tokens.PackedColor.rgb(255, 202, 80) }
+    if kind == "HDD" { return ui.tokens.PackedColor.rgb(255, 145, 89) }
+    ui.tokens.PackedColor.rgb(255, 72, 93)
+}
+
+priv fn term_paused_color() -> ui.tokens.PackedColor {
+    ui.tokens.PackedColor.rgb(255, 202, 80)
+}
+
+priv fn term_hot_color() -> ui.tokens.PackedColor {
+    ui.tokens.PackedColor.rgb(255, 154, 155)
+}
+
+priv fn term_warm_color() -> ui.tokens.PackedColor {
+    ui.tokens.PackedColor.rgb(255, 202, 80)
+}
+
+priv fn term_load_color(load: u64, base: ui.tokens.PackedColor) -> ui.tokens.PackedColor {
+    if load_hot(load) { return term_hot_color() }
+    if load_warm(load) { return term_warm_color() }
+    base
+}
+
+priv fn term_mode(s: monitor.State) -> str {
+    if s.paused { "PAUSED" } else { "LIVE" }
+}
+
+priv fn term_rate_text(s: monitor.State, width: u64) -> str {
+    if width >= 56 { " / ${s.rate.label()} · ${s.rate.seconds()}s" }
+    else if width >= 44 { " / ${s.rate.label()}" }
+    else { "" }
 }
 
 priv fn bar(n: Option<u64>) -> str {
@@ -88,7 +179,7 @@ priv fn term_plot(s: monitor.State, index: u64, width: u64, vram: bool = false) 
         if i + count < width { line.push(" ") }
         else {
             let at = i + count - width
-            let value = if vram { s.devices[index - 2].vram[at] } else { activity(s, index, at) }
+            let value = if vram { s.devices[index - 2].vram_at(at) } else { activity(s, index, at) }
             line.push(bar(value))
         }
     }
@@ -111,15 +202,22 @@ priv fn term_cores(s: monitor.State, mut v: tui.View<u8>, row: u64, width: u64) 
     let cols = term_columns(width, s.overview)
     if s.overview {
         let first = row * cols
-        let strip = ""
-        for i in first..std.num.min(first + cols, s.cores.len()) {
-            let core = s.cores[i]
-            if core.samples.len() == 0 { strip.push("·") }
-            else { strip.push(bar(core.at(core.samples.len() - 1))) }
-        }
+        let last = std.num.min(first + cols, s.cores.len())
         v.row(width: .Fill, height: .Fixed { cells: 1 }) { mut v =>
             v.text("CPU ${s.cores[first].id}", width: .Fixed { cells: 9 }, dim: true)
-            v.text(strip, foreground: term_color("CPU"))
+            v.rich() { mut v =>
+                for i in first..last {
+                    let core = s.cores[i]
+                    let count = core.samples.len()
+                    if count == 0 {
+                        v.span("·", foreground: term_color("CPU"))
+                    } else {
+                        let value = core.at(count - 1)
+                        let load = value ?? 0
+                        v.span(bar(value), foreground: term_load_color(load, term_color("CPU")), bold: load_hot(load))
+                    }
+                }
+            }
         }
         return
     }
@@ -137,7 +235,8 @@ priv fn term_cores(s: monitor.State, mut v: tui.View<u8>, row: u64, width: u64) 
                 else { line.push(bar(core.at(count + j - span))) }
             }
             v.text("${core.id}", width: .Fixed { cells: 3 }, dim: true)
-            v.text(label, width: .Fixed { cells: 4 }, align: .End, bold: (n ?? 0) >= 800)
+            let load = n ?? 0
+            v.text(label, width: .Fixed { cells: 4 }, align: .End, foreground: term_load_color(load, term_color("CPU")), bold: load_hot(load))
             v.text(" $line", width: .Fixed { cells: (cell - 7).to_u16() }, foreground: term_color("CPU"))
         }
     }
@@ -151,8 +250,11 @@ priv fn term_device(s: monitor.State, mut v: tui.View<u8>, row: u64, width: u64)
     let gpu = d.kind == "GPU"
     v.row(width: .Fill, height: .Fixed { cells: 1 }) { mut v =>
         if row % 2 == 0 {
-            let n = if d.samples.len() > 0 { d.samples[d.samples.len() - 1] } else { Option.None<u64> }
-            v.text("${d.kind} ${d.name}  ${monitor.percent(n)}  ", foreground: color, bold: true)
+            let n = if d.samples.len() > 0 { d.at(d.samples.len() - 1) } else { Option.None<u64> }
+            let load = n ?? 0
+            v.text("${d.kind} ${d.name}  ", foreground: color)
+            v.text(monitor.percent(n), foreground: term_load_color(load, color), bold: load_hot(load))
+            v.text("  ", foreground: color)
             v.text(term_plot(s, i + 2, span), foreground: color)
             v.text("  ${d.model} ${d.capacity}", width: .Fill, dim: true)
         } else {
@@ -174,19 +276,25 @@ priv fn console_draw(app: Console, mut v: tui.View<u8>) {
         return
     }
     let rows = term_rows(s, width)
-    let visible = height - 4
-    let start = std.num.min(app.offset, std.num.max(rows, visible) - visible)
+    let visible = term_visible(height)
+    let start = term_clamp_offset(app.offset, s, width, height)
     let end = std.num.min(start + visible, rows)
     let grid = rows - s.devices.len() * 2
-    let mode = if s.paused { "PAUSED" } else { "LIVE" }
+    let mode = term_mode(s)
+    let mode_color = if s.paused { term_paused_color() } else { term_color("CPU") }
+    let rate = term_rate_text(s, width)
     let page = if s.overview { "Overview" } else { "Dashboard" }
     let span = std.num.min(60, width / 4)
-    let last = if s.history.len() > 0 { s.history[s.history.len() - 1] } else { monitor.Point {} }
+    let last = if s.history.len() > 0 { s.at(s.history.len() - 1) ?? monitor.Point {} } else { monitor.Point {} }
     v.col(width: .Fill, height: .Fill) { mut v =>
         v.row(width: .Fill, height: .Fixed { cells: 1 }) { mut v =>
-            v.text(" blood_storm ", background: term_color("CPU"), foreground: tui.Color.rgb(10,10,10), bold: true)
+            v.text(" blood_storm ", background: term_color("CPU"), foreground: ui.tokens.PackedColor.rgb(10,10,10), bold: true)
             v.text("  $page  ", width: .Fill, bold: true)
-            v.text("$mode / ${s.rate.seconds()}s ", foreground: term_color("CPU"))
+            v.rich() { mut v =>
+                v.span(mode, foreground: mode_color, bold: true, underline: s.paused)
+                if rate.len() > 0 { v.span(rate, foreground: term_color("CPU")) }
+                v.span(" ")
+            }
         }
         for i in 0..2u64 {
             let color = term_color(if i == 0 { "CPU" } else { "Memory" })
@@ -205,7 +313,9 @@ priv fn console_draw(app: Console, mut v: tui.View<u8>) {
             }
         }
         let action = if s.paused { "resume" } else { "pause" }
-        let keys = if width >= 65 { "q quit  space $action  r rate  v view  ↑↓ scroll" } else { "q quit  space  r  v  ↑↓" }
+        let keys = if width >= 72 { "q quit  space $action  r rate  v view  ↑↓ PgUp/PgDn  Home/End" }
+            else if width >= 54 { "q quit  space  r  v  ↑↓ PgUp/PgDn  Home/End" }
+            else { "q spc r v ↑↓ PgUp/PgDn Home/End" }
         v.row(width: .Fill, height: .Fixed { cells: 1 }) { mut v =>
             v.text(keys, width: .Fill, dim: true)
             if rows > visible { v.text("${start + 1}–$end/$rows", foreground: term_color("Memory")) }
