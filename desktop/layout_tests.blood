@@ -89,6 +89,31 @@ test "ink header keeps controls in bounds and stays idle when paused" {
     }
 }
 
+test "header keeps the live or paused mode visible at narrow widths" {
+    let s = filled_grid(4)
+    s.paused = true
+    assert status_label(s, 400.0) == "PAUSED"
+    assert status_label(s, 560.0) == "PAUSED / 1s"
+    assert status_label(s, 660.0) == "PAUSED / 1 Hz · 1s"
+    s.paused = false
+    assert status_label(s, 400.0) == "LIVE"
+    assert status_label(s, 549.0) == "LIVE"
+    assert status_label(s, 550.0) == "LIVE / 1s"
+    assert status_label(s, 650.0) == "LIVE / 1 Hz · 1s"
+    for width in [400.0f32, 530.0f32, 549.0f32, 560.0f32, 650.0f32, 830.0f32] {
+        let scene = ui.Scene.open<Msg>(320, width, 520.0)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, frame)
+        let head = ui.key("root").child("header")
+        let .Some(status) = scene.rect_of(head.child("status")) else { assert false; return }
+        assert status.w > 0.0 && status.x + status.w <= width
+        let .Some(toggle) = scene.rect_of(head.child("toggle")) else { assert false; return }
+        assert toggle.x + toggle.w <= width
+    }
+    assert load_hot(800) && !load_hot(799)
+    assert load_warm(400) && !load_warm(399)
+}
+
 test "overview fits two GPUs and two drives with full chart histories" {
     let s = filled_dashboard(64)
     s.overview = true

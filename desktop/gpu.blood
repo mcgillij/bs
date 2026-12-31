@@ -33,7 +33,7 @@ priv fn vram_line(d: monitor.Device, mut c: ui.canvas.Ctx, step: f32, height: f3
     let edge = ui.canvas.StrokeStyle { width: 3.6, ink: ground().with_alpha(0.85) }
     let last: Option<ui.canvas.Pt> = .None
     for i in 0..count {
-        let .Some(n) = d.vram[i] else {
+        let .Some(n) = d.vram_at(i) else {
             last = .None
             continue
         }

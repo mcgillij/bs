@@ -70,13 +70,21 @@ pub struct State {
     pub devices: Vec<Device> = []
     pub rss: Option<u64> = .None
     pub discovered: bool = false
+    pub scan_age: u64 = 0
     pub cores: Vec<Core> = []
     pub swap: Option<Memory> = .None
     pub overview: bool = false
     pub previous: Option<Cpu> = .None
     pub memory: Option<Memory> = .None
     pub history: Vec<Point> = []
+    pub oldest: u64 = 0
     pub paused: bool = false
+}
+
+// Read the aggregate history ring in chronological order.
+pub fn State.at(s: State, index: u64) -> Option<Point> {
+    if index >= s.history.len() { return .None }
+    .Some(s.history[(s.oldest + index) % 60])
 }
 
 priv fn model_name(info: str) -> str {
@@ -112,9 +120,28 @@ priv fn counters(fields: Vec<str>) -> Option<Cpu> {
     .Some(Cpu { total, idle })
 }
 
+priv fn push_core_sample(mut core: Core, value: Option<u64>) {
+    if core.samples.len() == 60 {
+        core.samples.set(core.oldest, value) catch { std.NotFound {..} => return }
+        core.oldest = (core.oldest + 1) % 60
+    } else {
+        core.samples.push(value)
+    }
+}
+
 // Linux emits online logical CPUs in ID order. Merge by ID so a hotplug
 // cannot transfer a counter baseline or history to another CPU.
 priv fn read_cpus(mut s: State, data: str) -> Option<Cpu> {
+    let has_cpu_line = for line in std.text.lines_views(data) {
+        if std.text.starts_with(line, "cpu") { break true }
+    } else { false }
+    if !has_cpu_line {
+        for core in mut s.cores {
+            push_core_sample(mut core, .None)
+            core.previous = .None
+        }
+        return .None
+    }
     let old = std.mem.replace(mut s.cores, Vec.with_capacity<Core>(s.cores.len()))
     old.reverse()
     let aggregate: Option<Cpu> = .None
@@ -134,12 +161,7 @@ priv fn read_cpus(mut s: State, data: str) -> Option<Cpu> {
         } else { Core { id } }
         let current = counters(fields)
         let value = usage(core.previous, current)
-        if core.samples.len() == 60 {
-            core.samples.set(core.oldest, value) catch { std.NotFound {..} => continue }
-            core.oldest = (core.oldest + 1) % 60
-        } else {
-            core.samples.push(value)
-        }
+        push_core_sample(mut core, value)
         core.previous = current
         s.cores.push(move core)
     }
@@ -196,9 +218,11 @@ pub fn toggle(mut s: State) {
     if !s.paused {
         s.previous = .None
         s.history.clear()
+        s.oldest = 0
         s.cores.clear()
         s.devices.clear()
         s.discovered = false
+        s.scan_age = 0
     }
 }
 
@@ -206,8 +230,11 @@ priv fn record(mut s: State, cpu: Option<Cpu>, memory: Option<Memory>) {
     s.memory = memory
     let ram: Option<u64> = .None
     if s.memory is .Some(m) { ram = .Some(ratio(m.used, m.total)) }
-    if s.history.len() == 60 { let _ = s.history.remove(0) catch { std.NotFound {..} => return } }
-    s.history.push(Point { cpu: usage(s.previous, cpu), ram })
+    let point = Point { cpu: usage(s.previous, cpu), ram }
+    if s.history.len() == 60 {
+        s.history.set(s.oldest, point) catch { std.NotFound {..} => return }
+        s.oldest = (s.oldest + 1) % 60
+    } else { s.history.push(point) }
     s.previous = cpu
 }
 
@@ -224,7 +251,8 @@ pub fn gib(kib: u64) -> str {
 priv fn spark(s: State, cpu: bool) -> str {
     let bars = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
     let out = std.bytes.Bytes.new()
-    for p in s.history {
+    for i in 0..s.history.len() {
+        let .Some(p) = s.at(i) else { continue }
         let value = if cpu { p.cpu } else { p.ram }
         if value is .Some(n) { out.push_str(bars[n * 7 / 1000]) }
         else { out.push_str("·") }
@@ -239,14 +267,14 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
     let watch = std.os.args().get_cloned(0) == .Some("--watch")
     loop {
         sample(mut s, devices)
-        let p = s.history[s.history.len() - 1]
+        let p = s.at(s.history.len() - 1) ?? Point {}
         if watch {
             let details = if s.memory is .Some(m) { "${gib(m.used)} / ${gib(m.total)} GiB" } else { "" }
             std.sys.Stdio.write_out("\x1b[H\x1b[Jblood_storm   1 Hz   Ctrl+C to quit\n\nCPU      ${percent(p.cpu)}\n${spark(s, true)}\n\nMemory   ${percent(p.ram)}   $details\n${spark(s, false)}\n")?
         } else {
             std.sys.Stdio.write_out("CPU  ${percent(p.cpu)}  (${s.cores.len()} logical CPUs)    Memory  ${percent(p.ram)}\n")?
             for d in s.devices {
-                let value = d.samples[d.samples.len() - 1]
+                let value = d.at(d.samples.len() - 1)
                 let fan = if d.rpm is .Some(n) { "  $n RPM" } else { "" }
                 std.sys.Stdio.write_out("${d.kind} ${d.name} ${d.model} ${d.capacity}  ${percent(value)}  ${d.detail}  ${d.extra}$fan\n")?
             }

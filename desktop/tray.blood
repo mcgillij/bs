@@ -22,23 +22,46 @@ priv fn interval(app: Session) -> i64 {
     if app.hidden { std.num.max(10, requested) } else { requested }
 }
 
+priv const TOOLTIP_GPU_LINES: u64 = 4
+priv const TOOLTIP_MAX_BYTES: u64 = 480
+priv const TOOLTIP_TAIL_RESERVE: u64 = 32
+
+priv fn fit_tooltip_line(line: str, budget: u64) -> str {
+    if line.len() <= budget { return line.clone() }
+    if budget <= 3 { return "" }
+    let end = std.text.floor_char_boundary(line, budget - 3)
+    "${line[0u64..end]}..."
+}
+
 priv fn tooltip(app: Session) -> str {
     let s = app.stats
     let label = if s.paused { "Paused" } else { "Every ${interval(app)}s" }
     if !app.show_metrics || s.history.len() == 0 { return label }
-    let point = s.history[s.history.len() - 1]
+    let point = s.at(s.history.len() - 1) ?? monitor.Point {}
     let text = "CPU  ${monitor.percent(point.cpu)}    RAM  ${monitor.percent(point.ram)}"
+    let total: u64 = 0
+    let shown: u64 = 0
     for d in s.devices {
         if d.kind == "GPU" && d.samples.len() > 0 {
-            text.push("\nGPU ${d.name}  ${monitor.percent(d.samples[d.samples.len() - 1])}")
+            total += 1
+            if shown >= TOOLTIP_GPU_LINES { continue }
+            let line = "\nGPU ${d.name}  ${monitor.percent(d.at(d.samples.len() - 1))}"
+            let tail = label.len() + TOOLTIP_TAIL_RESERVE
+            if text.len() + tail >= TOOLTIP_MAX_BYTES { continue }
+            let fitted = fit_tooltip_line(line, TOOLTIP_MAX_BYTES - text.len() - tail)
+            if fitted.is_empty() { continue }
+            text.push(fitted)
+            shown += 1
         }
     }
+    if total > shown { text.push("\n+${total - shown} more") }
     "$text\n$label"
 }
 
 priv fn tray_cpu(s: monitor.State) -> u64 {
     if s.history.len() == 0 { return 0 }
-    s.history[s.history.len() - 1].cpu ?? 0
+    let point = s.at(s.history.len() - 1) ?? monitor.Point {}
+    point.cpu ?? 0
 }
 
 priv fn publish(app: Session) needs { Tray } {

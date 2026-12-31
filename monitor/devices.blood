@@ -13,9 +13,22 @@ pub struct Device {
     pub vram: Vec<Option<u64>> = []
     pub previous: Option<Counters> = .None
     pub samples: Vec<Option<u64>> = []
+    pub oldest: u64 = 0
+    pub vram_oldest: u64 = 0
     pub detail: str = ""
     pub extra: str = ""
     pub capacity: str = ""
+}
+
+// Read the bounded device rings in chronological order.
+pub fn Device.at(d: Device, index: u64) -> Option<u64> {
+    if index >= d.samples.len() { return .None }
+    d.samples[(d.oldest + index) % 60]
+}
+
+pub fn Device.vram_at(d: Device, index: u64) -> Option<u64> {
+    if index >= d.vram.len() { return .None }
+    d.vram[(d.vram_oldest + index) % 60]
 }
 
 priv fn text_file(path: str) -> str needs { std.sys.Fs } {
@@ -39,6 +52,25 @@ priv fn gpu_name(path: str) -> str needs { std.sys.Fs } {
     "AMD $device"
 }
 
+priv fn find_sensors(path: str) -> str needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for hw in std.sys.Fs.list("$path/hwmon") ?? [] {
+        if std.text.starts_with(hw.name, "hwmon") { names.push(hw.name.clone()) }
+    }
+    names.sort()
+    let fallback = if names.len() > 0 { names[0].clone() } else { "" }
+    for name in names {
+        let candidate = "$path/hwmon/$name"
+        if (std.sys.Fs.exists("$candidate/fan1_input") ?? false) ||
+            (std.sys.Fs.exists("$candidate/temp1_input") ?? false) ||
+            (std.sys.Fs.exists("$candidate/power1_average") ?? false) {
+            return candidate
+        }
+    }
+    if fallback != "" { return "$path/hwmon/$fallback" }
+    ""
+}
+
 priv fn discover() -> Vec<Device> needs { std.sys.Fs } {
     let out: Vec<Device> = []
     for entry in std.sys.Fs.list("/sys/class/drm") ?? [] {
@@ -46,11 +78,7 @@ priv fn discover() -> Vec<Device> needs { std.sys.Fs } {
         let suffix = std.text.strip_prefix(name, "card") ?? ""
         if number(suffix) is .None { continue }
         let path = "/sys/class/drm/$name/device"
-        let sensors = ""
-        for hw in std.sys.Fs.list("$path/hwmon") ?? [] {
-            sensors = "$path/hwmon/${hw.name}"
-            break
-        }
+        let sensors = find_sensors(path)
         let slot = std.path.file_name(std.sys.Fs.read_link(path) ?? "") ?? ""
         let model = gpu_name(path)
         out.push(Device { name, kind: "GPU", model: "$model  $slot", sensors })
@@ -70,14 +98,18 @@ priv fn discover() -> Vec<Device> needs { std.sys.Fs } {
 }
 
 priv fn push_value(mut d: Device, value: Option<u64>) {
-    if d.samples.len() == 60 { let _ = d.samples.remove(0) catch { std.NotFound {..} => return } }
-    d.samples.push(value)
+    if d.samples.len() == 60 {
+        d.samples.set(d.oldest, value) catch { std.NotFound {..} => return }
+        d.oldest = (d.oldest + 1) % 60
+    } else { d.samples.push(value) }
 }
 
 priv fn gpu_point(mut d: Device, load: Option<u64>, memory: Option<u64>) {
     push_value(mut d, load)
-    if d.vram.len() == 60 { let _ = d.vram.remove(0) catch { std.NotFound {..} => return } }
-    d.vram.push(memory)
+    if d.vram.len() == 60 {
+        d.vram.set(d.vram_oldest, memory) catch { std.NotFound {..} => return }
+        d.vram_oldest = (d.vram_oldest + 1) % 60
+    } else { d.vram.push(memory) }
 }
 
 priv fn gpu(mut d: Device) needs { std.sys.Fs } {
@@ -105,8 +137,10 @@ priv fn gpu(mut d: Device) needs { std.sys.Fs } {
     d.extra = ""
     if d.sensors != "" {
         d.rpm = attribute("${d.sensors}/fan1_input")
-        if d.rpm is .Some(_) && d.max_rpm is .None {
-            d.max_rpm = attribute("${d.sensors}/fan1_max")
+        if d.rpm is .Some(_) {
+            if attribute("${d.sensors}/fan1_max") is .Some(limit) && limit > 0 {
+                d.max_rpm = .Some(limit)
+            }
         }
         if attribute("${d.sensors}/temp1_input") is .Some(temp) { d.extra = "${temp / 1000} °C" }
         if attribute("${d.sensors}/power1_average") is .Some(power) {
@@ -157,13 +191,16 @@ priv fn sample_devices(mut s: State) needs { std.sys.Fs } {
             break
         }
     }
-    if !s.discovered {
+    // Rescan periodically so hotplug is picked up without a view switch or pause.
+    if !s.discovered || s.scan_age + 1 >= 15 {
         let fresh = discover()
         for d in mut fresh {
             for old in mut s.devices {
                 if d.name == old.name && d.kind == old.kind && d.model == old.model && d.capacity == old.capacity {
                     std.mem.swap(mut d.samples, mut old.samples)
                     std.mem.swap(mut d.vram, mut old.vram)
+                    std.mem.swap(mut d.oldest, mut old.oldest)
+                    std.mem.swap(mut d.vram_oldest, mut old.vram_oldest)
                     d.previous = old.previous
                     break
                 }
@@ -171,6 +208,9 @@ priv fn sample_devices(mut s: State) needs { std.sys.Fs } {
         }
         s.devices = move fresh
         s.discovered = true
+        s.scan_age = 0
+    } else {
+        s.scan_age += 1
     }
     for d in mut s.devices {
         if d.kind == "GPU" { gpu(mut d) }

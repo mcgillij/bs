@@ -34,7 +34,11 @@ priv fn dashboard(s: monitor.State, mut v: ui.View<Msg>) {
     let title = v.style(ink(paper(), 17.0))
     let muted = v.style(ink(ash(), 12.0))
     let compact = v.width() < 560.0
-    let latest = if s.history.len() > 0 { s.history[s.history.len() - 1].cpu } else { Option.None<u64> }
+    let latest: Option<u64> = .None
+    if s.history.len() > 0 {
+        let point = s.at(s.history.len() - 1) ?? monitor.Point {}
+        latest = point.cpu
+    }
     let wide = v.width() >= 840.0
     v.row("summary", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         v.text("total", "CPU   ${monitor.percent(latest)}", title)
@@ -106,7 +110,7 @@ priv fn cores(s: monitor.State, mut v: ui.View<Msg>, width: f32) {
                     let core = s.cores[i]
                     let value = if core.samples.len() > 0 { core.at(core.samples.len() - 1) } else { Option.None<u64> }
                     let load = value ?? 0
-                    let tile = if load >= 800 { busy } else if load >= 400 { warm } else { quiet }
+                    let tile = if load_hot(load) { busy } else if load_warm(load) { warm } else { quiet }
                     v.col_ix(core.id, ui.Box { w: .Fixed { pt: cell }, style: tile, pad: ui.Insets.all(pad), gap: 4.0 }) { mut v =>
                         v.row("label", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
                             v.text("id", if dense { "#${core.id}" } else { "CPU ${core.id}" }, muted)

@@ -6,6 +6,18 @@ priv fn paper() -> ui.Color { ui.Color.srgb(248, 245, 242, 1.0) }
 priv fn ash() -> ui.Color { ui.Color.srgb(178, 174, 174, 1.0) }
 priv fn trace() -> ui.Color { ui.Color.srgb(255, 72, 93, 1.0) }
 
+// Per-mille load thresholds shared with the terminal view.
+priv fn load_hot(load: u64) -> bool { load >= 800 }
+priv fn load_warm(load: u64) -> bool { load >= 400 }
+
+priv fn status_label(s: monitor.State, width: f32) -> str {
+    let mode = if s.paused { "PAUSED" } else { "LIVE" }
+    let hz = s.rate.label()
+    if width >= 650.0 { "$mode / $hz · ${s.rate.seconds()}s" }
+    else if width >= 550.0 { "$mode / ${s.rate.seconds()}s" }
+    else { mode.clone() }
+}
+
 priv fn ink(color: ui.Color, size: f32) -> ui.Style {
     ui.Style {
         color: .Some(color)
@@ -50,7 +62,11 @@ priv fn pulse(s: monitor.State, mut v: ui.View<Msg>, width: f32) {
         let count = s.history.len()
         for i in 0..60u64 {
             let x = (i.to_f32() + 0.5) * spacing
-            let value = if i + count >= 60 { s.history[i + count - 60].cpu } else { Option.None<u64> }
+            let value: Option<u64> = .None
+            if i + count >= 60 {
+                let point = s.at(i + count - 60) ?? monitor.Point {}
+                value = point.cpu
+            }
             let load = (value ?? 0).to_f32() / 1000.0
             let h = 1.0 + 15.0 * load.sqrt()
             let alpha = if value is .Some(_) { 0.42 + 0.58 * load } else { 0.18 }
@@ -71,10 +87,7 @@ priv fn header(s: monitor.State, mut v: ui.View<Msg>) {
         hover_color: .Some(paper()), pad: ui.Insets.xy(5.0, 6.0)
         ..ink(if s.paused { ash() } else { trace() }, 13.0)
     })
-    let mode = if s.paused { "PAUSED" } else { "LIVE" }
-    let hz = s.rate.label()
-    let label = if width >= 650.0 { "$mode / $hz · ${s.rate.seconds()}s" }
-        else if width >= 550.0 { "$mode / ${s.rate.seconds()}s" } else { "${s.rate.seconds()}s" }
+    let label = status_label(s, width)
     let control = v.style(stamp(false))
     let action = v.style(stamp(true))
     v.row("header", ui.Box { align: .Center, gap: 10.0 }) { mut v =>

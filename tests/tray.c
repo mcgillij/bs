@@ -55,6 +55,21 @@ static int icon_signal(sd_bus_message *m, void *data, sd_bus_error *error) {
     return 0;
 }
 
+static int tooltip_updates;
+static int tooltip_signal(sd_bus_message *m, void *data, sd_bus_error *error) {
+    tooltip_updates++;
+    return 0;
+}
+
+static void check_tooltip(const char *expected) {
+    CALL(ITEM,PROPS,"Get","ss",SNI,"ToolTip");
+    assert(sd_bus_message_enter_container(response,'v',"(sa(iiay)ss)")>0);
+    assert(sd_bus_message_enter_container(response,'r',"sa(iiay)ss")>0);
+    assert(sd_bus_message_skip(response,"sa(iiay)s")>0);
+    const char *text;
+    assert(sd_bus_message_read(response,"s",&text)>0 && !strcmp(text,expected));
+}
+
 static void check_icon(uint64_t cpu, int signals, int top, int bottom) {
     blood_storm_tray_update(0,0,1,2,cpu,(const uint8_t *)"Live",4);
     CALL(ITEM,PROPS,"Get","ss",SNI,"IconPixmap");
@@ -96,6 +111,7 @@ int main(void) {
     CALL(ITEM,PROPS,"GetAll","s",SNI);
     assert(sd_bus_message_has_signature(response,"a{sv}"));
     assert(sd_bus_match_signal(peer,NULL,NULL,ITEM,SNI,"NewIcon",icon_signal,NULL)>=0);
+    assert(sd_bus_match_signal(peer,NULL,NULL,ITEM,SNI,"NewToolTip",tooltip_signal,NULL)>=0);
     check_icon(0,0,0,0);
     check_icon(500,1,0,255);
     check_icon(501,1,0,255);
@@ -104,12 +120,29 @@ int main(void) {
     CALL(ITEM,SNI,"Activate","ii",12,14);
     assert(blood_storm_tray_next(0)==TOGGLE);
     blood_storm_tray_update(1,1,5,10,0,(const uint8_t *)"Paused",6);
-    CALL(ITEM,PROPS,"Get","ss",SNI,"ToolTip");
-    assert(sd_bus_message_enter_container(response,'v',"(sa(iiay)ss)")>0);
-    assert(sd_bus_message_enter_container(response,'r',"sa(iiay)ss")>0);
-    assert(sd_bus_message_skip(response,"sa(iiay)s")>0);
-    const char *text;
-    assert(sd_bus_message_read(response,"s",&text)>0 && !strcmp(text,"Paused"));
+    check_tooltip("Paused");
+    int base = tooltip_updates;
+    // Drop a multi-byte scalar across the truncation offset (508).
+    uint8_t longtip[600];
+    memset(longtip,'a',sizeof longtip);
+    longtip[507] = 0xe2;
+    longtip[508] = 0x82;
+    longtip[509] = 0xac;
+    char expected[511];
+    memset(expected,'a',507);
+    memcpy(expected + 507,"...",4);
+    blood_storm_tray_update(0,0,1,2,0,longtip,sizeof longtip);
+    check_tooltip(expected);
+    assert(tooltip_updates == base + 1);
+    assert(strlen(tooltip) == 510);
+    // The same oversized payload is unchanged after truncation.
+    blood_storm_tray_update(0,0,1,2,0,longtip,sizeof longtip);
+    check_tooltip(expected);
+    assert(tooltip_updates == base + 1);
+    // A later update replaces the truncated value and emits again.
+    blood_storm_tray_update(0,0,1,2,0,(const uint8_t *)"Fresh",5);
+    check_tooltip("Fresh");
+    assert(tooltip_updates == base + 2);
     CALL(MENU,DBM,"GetLayout","iias",0,-1,0);
     assert(sd_bus_message_has_signature(response,"u(ia{sv}av)"));
     CALL(MENU,DBM,"GetGroupProperties","aias",2,1,2,0);

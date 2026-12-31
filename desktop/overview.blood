@@ -16,9 +16,12 @@ priv fn memory_label(m: Option<monitor.Memory>) -> str {
 }
 
 priv fn activity(s: monitor.State, index: u64, i: u64) -> Option<u64> {
-    if index == 0 { return s.history[i].cpu }
-    if index == 1 { return s.history[i].ram }
-    s.devices[index - 2].samples[i]
+    if index < 2 {
+        let .Some(point) = s.at(i) else { return .None }
+        if index == 0 { return point.cpu }
+        return point.ram
+    }
+    s.devices[index - 2].at(i)
 }
 
 priv fn panel(s: monitor.State, mut v: ui.View<Msg>, index: u64, width: f32, small: bool = false) {
@@ -144,7 +147,7 @@ priv fn compact_cores(s: monitor.State, mut v: ui.View<Msg>, width: f32) -> str 
                     v.col_ix(core.id, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style }) { mut v =>
                         if value is .Some(n) && n > 0 {
                             let used = std.num.max(1.0, w * n.to_f32() / 1000.0)
-                            v.rect("load", ui.Box { w: .Fixed { pt: used }, h: .Fill, style: if n >= 800 { hot } else { fill } })
+                            v.rect("load", ui.Box { w: .Fixed { pt: used }, h: .Fill, style: if load_hot(n) { hot } else { fill } })
                         }
                     }
                     v.on_click(Msg.Switch)

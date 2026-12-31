@@ -38,6 +38,31 @@ test "tray tooltip reports samples and can omit metrics" {
     assert tooltip(app) == "Every 10s"
 }
 
+test "tray tooltip caps GPU lines and reports omitted devices" {
+    let app = Session { stats: monitor.State {}, hidden: true }
+    app.stats.history.push(monitor.Point { cpu: .Some(23), ram: .Some(457) })
+    for i in 0..6u64 {
+        app.stats.devices.push(monitor.Device { name: "card${i}", kind: "GPU", model: "GPU", samples: [.Some(100)] })
+    }
+    let text = tooltip(app)
+    assert text.contains("\nGPU card0") && text.contains("\nGPU card3")
+    assert !text.contains("\nGPU card4")
+    assert text.ends_with("\n+2 more\nEvery 10s")
+    assert text.len() <= 480
+}
+
+test "tray tooltip truncates long GPU names at a UTF-8 boundary" {
+    let app = Session { stats: monitor.State {}, hidden: true }
+    app.stats.history.push(monitor.Point { cpu: .Some(23), ram: .Some(457) })
+    app.stats.devices.push(monitor.Device {
+        name: std.text.repeat("é", 400), kind: "GPU", model: "GPU", samples: [.Some(900)]
+    })
+    let text = tooltip(app)
+    assert text.contains("GPU éé")
+    assert text.ends_with("...\nEvery 10s")
+    assert text.len() <= 480
+}
+
 test "drop follows the latest aggregate reading even without tooltip metrics" {
     let app = Session { stats: monitor.State {}, show_metrics: false }
     assert tray_cpu(app.stats) == 0
