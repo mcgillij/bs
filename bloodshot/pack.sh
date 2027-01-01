@@ -9,3 +9,4 @@ pack() {
 }
 pack 59 out/desktop/capture-%d.png 14 desktop
 pack 28 out/camera/tty-%d.png 8 terminal
+pack 73 out/desktop/capture-%d.png 4 paused
