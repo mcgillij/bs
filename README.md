@@ -14,7 +14,7 @@ Verify the download with `sha256sum -c <filename>.sha256`, extract the archive a
 
 ## Build from source
 
-Install [Blood v0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Clang 19 or newer, Git, a Vulkan driver, and **wgpu-native v29**. On Arch Linux, the AUR package is `wgpu-native`. You also need development headers for libsystemd, Wayland, XCB, xkbcommon, FreeType, HarfBuzz, and Fontconfig. See the [Blood UI Linux requirements](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/ui/README.md).
+Install [Blood v0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30), Clang 19 or newer, Git, a Vulkan driver, and **wgpu-native v29**. On Arch Linux, the AUR package is `wgpu-native`. You also need development headers for libsystemd, Wayland, XCB, xkbcommon, FreeType, HarfBuzz, and Fontconfig. See the [Blood UI Linux requirements](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/ui/README.md).
 
 From the repository root, run the build once and choose either view.
 
@@ -34,12 +34,22 @@ Terminal mode runs without a graphical session.
 | `--no-tray` | Do not create a tray icon; closing the window exits the app. |
 | `--no-tray-metrics` | Hide CPU, RAM, and GPU readings from the tray tooltip. The tooltip still shows pause and refresh status, and tray controls stay available. |
 | `--bench` | Run the headless benchmark and print CPU sample and dashboard rebuild timings. Must be the first argument. |
+| `--help` | Print usage, including keyboard shortcuts, and exit. |
+| `--version` | Print the version and exit. |
+
+Unknown flags and arguments print an error with the usage to standard error and exit with status 2.
 
 ## Desktop
 
 ![Dashboard with 64 logical CPU histories beside memory, two GPUs, and two NVMe drives](docs/images/dashboard.png)
 
 **Dashboard** shows a history for each logical CPU. Switch to **Overview** for larger device charts and compact CPU meters. Click a meter to return to Dashboard. Click **LIVE** to change the refresh interval. The interval cycles through 1, 2, 5, 10, 30, 60, and 100 seconds.
+
+| Key | Action |
+| --- | --- |
+| `p` | Pause or resume |
+| `r` | Cycle the refresh interval (1, 2, 5, 10, 30, 60, 100 s) |
+| `v` | Switch between Dashboard and Overview |
 
 ![Overview with compact CPU meters, memory, GPU load and VRAM charts, and drive activity](docs/images/overview.png)
 
@@ -49,7 +59,7 @@ GPU readings depend on driver support. On supported AMD cards, violet bars show 
 
 ![Tray icon at 0%, 25%, 50%, 75%, and 100% CPU load](docs/images/tray.png)
 
-The drop fills as CPU usage rises. With a compatible tray, closing the window hides it. Left-click the drop to hide or restore the window. Right-click for controls and **Quit**. Use `./bs --no-tray` to quit on close, or `./bs --no-tray-metrics` to show only pause and refresh status in the tray tooltip.
+The drop fills as CPU usage rises. With a compatible tray, closing the window hides it. Left-click the drop to hide or restore the window. Right-click for hide/show, pause/resume, **Refresh now**, refresh interval, and **Quit** controls. **Refresh now** samples immediately when live and keeps the paused state when paused. While hidden to the tray, sampling is clamped to at least 10 seconds between samples, even when the selected interval is shorter. Use `./bs --no-tray` to quit on close, or `./bs --no-tray-metrics` to show only pause and refresh status in the tray tooltip.
 
 ## Terminal
 

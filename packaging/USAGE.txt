@@ -10,11 +10,16 @@ Flags:
                      Pause and refresh status, and tray controls, remain.
   --bench            Print benchmark timings instead of opening a UI.
                      Must be the first argument.
+  --help             Print this usage and exit.
+  --version          Print the version and exit.
 
 Desktop mode needs an X11 or Wayland session and a working Vulkan driver.
-Click LIVE to change the interval. It cycles through 1, 2, 5, 10, 30, 60,
-and 100 seconds. If closing hides the window, right-click the tray drop to
-quit. Use ./bs --no-tray for ordinary close-to-exit behavior.
+Use p to pause, r for the refresh interval, and v to switch between
+Dashboard and Overview. Click LIVE to change the interval. It cycles
+through 1, 2, 5, 10, 30, 60, and 100 seconds. If closing hides the window,
+right-click the tray drop for Refresh now, pause, interval, or quit. While
+hidden to the tray, sampling is limited to at least 10 seconds between
+samples. Use ./bs --no-tray for ordinary close-to-exit behavior.
 
 In terminal mode use Space to pause, r for refresh rate (1, 2, 5, 10, 30,
 60, 100 s), v to switch views, the arrow keys to scroll, PgUp/PgDn to

@@ -4,6 +4,7 @@ priv struct Console {
     stats: monitor.State
     offset: u64 = 0
     deadline: u64 = 0
+    title: str = ""
 }
 
 priv fn term_config() -> tui.RunConfig {
@@ -37,6 +38,7 @@ priv fn run_terminal() -> u8 needs { std.sys.Host, std.os.Libc, std.os.ExitClean
             rt.mark_dirty()
         }
         if rt.is_dirty() {
+            term_sync_title(mut rt, mut app)
             app.offset = term_clamp_offset(app.offset, app.stats, rt.cols.to_u64(), rt.rows.to_u64())
             let _ = rt.render(now) { mut v => console_draw(app, mut v) }
             if !rt.flush(mut h) { return 1 }
@@ -122,6 +124,26 @@ priv fn term_handle_key(mut app: Console, ev: terminal.Event, now: u64, width: u
     false
 }
 
+priv fn term_title(s: monitor.State) -> str {
+    let page = if s.overview { "Overview" } else { "Dashboard" }
+    let mode = term_mode(s)
+    let cpu = if s.history.len() > 0 { (s.at(s.history.len() - 1) ?? monitor.Point {}).cpu }
+        else { Option.None<u64> }
+    if cpu is .Some(value) {
+        "blood_storm · $page · $mode · CPU ${value / 10}.${value % 10}%"
+    } else {
+        "blood_storm · $page · $mode"
+    }
+}
+
+priv fn term_sync_title(mut rt: tui.Runtime<u8>, mut app: Console) {
+    let title = term_title(app.stats)
+    if app.title != title {
+        app.title = title.clone()
+        rt.set_title(title)
+    }
+}
+
 priv fn term_restore_title(mut rt: tui.Runtime<u8>, now: u64, app: Console) {
     rt.set_title("")
     let _ = rt.render(now) { mut v => console_draw(app, mut v) }
@@ -161,7 +183,7 @@ priv fn term_mode(s: monitor.State) -> str {
 priv fn term_rate_text(s: monitor.State, width: u64) -> str {
     if width >= 56 { " / ${s.rate.label()} · ${s.rate.seconds()}s" }
     else if width >= 44 { " / ${s.rate.label()}" }
-    else { "" }
+    else { " / ${s.rate.seconds()}s" }
 }
 
 priv fn bar(n: Option<u64>) -> str {

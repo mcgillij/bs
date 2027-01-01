@@ -1,0 +1,74 @@
+namespace desktop
+
+test "cli parses defaults and desktop flags" {
+    let def = parse_args(Vec.new<str>())
+    assert def.mode is .Desktop && def.tray && def.tray_metrics && def.error.is_empty()
+
+    let no_tray = parse_args(["--no-tray"])
+    assert no_tray.mode is .Desktop && !no_tray.tray && no_tray.tray_metrics
+
+    let no_metrics = parse_args(["--no-tray-metrics"])
+    assert no_metrics.mode is .Desktop && no_metrics.tray && !no_metrics.tray_metrics
+
+    let tui = parse_args(["--no-tray", "--tui", "--no-tray-metrics"])
+    assert tui.mode is .Terminal && !tui.tray && !tui.tray_metrics && tui.error.is_empty()
+}
+
+test "cli parses help, version, and bench" {
+    let help = parse_args(["--help"])
+    assert help.mode is .Help && help.error.is_empty()
+    let version = parse_args(["--version"])
+    assert version.mode is .Version && version.error.is_empty()
+    let both = parse_args(["--version", "--help"])
+    assert both.mode is .Help && both.error.is_empty()
+
+    let bench = parse_args(["--bench"])
+    assert bench.mode is .Bench && bench.error.is_empty()
+    let bench_opts = parse_args(["--bench", "--no-tray"])
+    assert bench_opts.mode is .Bench && !bench_opts.tray && bench_opts.error.is_empty()
+    let misplaced = parse_args(["--tui", "--bench"])
+    assert misplaced.mode is .Error && misplaced.error.contains("--bench")
+}
+
+test "cli rejects unknown flags and positional arguments" {
+    for arg in ["--bogus", "-x", "file", ""] {
+        let parsed = parse_args([arg.clone()])
+        assert parsed.mode is .Error
+        assert parsed.error == "unknown argument: $arg"
+    }
+    let mixed = parse_args(["--help", "--bogus"])
+    assert mixed.mode is .Error && mixed.error.contains("--bogus")
+}
+
+test "cli help, version, and errors print to the right streams" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        assert report_cli(parse_args(["--help"])) == 0
+        let help = std.sys.Stdio.Capture.stdout_text()?
+        assert help == usage_text()
+        assert help.contains("usage: bs [OPTIONS]")
+        assert help.contains("--tui") && help.contains("--no-tray-metrics")
+        assert help.contains("--bench") && help.contains("--help") && help.contains("--version")
+        assert help.contains("Desktop shortcuts:") && help.contains("p  Pause or resume")
+        assert help.contains("r  Cycle the refresh interval") && help.contains("v  Switch between Dashboard and Overview")
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        assert report_cli(parse_args(["--version"])) == 0
+        let version_out = std.sys.Stdio.Capture.stdout_text()?
+        assert version_out == "blood_storm ${APP_VERSION}\n"
+        assert version_out.contains("0.0.3")
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        assert report_cli(parse_args(["--bogus"])) == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.starts_with("error: unknown argument: --bogus\n\nusage: bs [OPTIONS]\n")
+        assert err.contains("--help") && err.contains("p  Pause or resume")
+        assert !err.ends_with("\n\n")
+    }
+}

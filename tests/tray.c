@@ -108,6 +108,7 @@ int main(void) {
     register_item();
     for (int i=0; i<512 && !blood_storm_tray_ready(); i++) step();
     assert(blood_storm_tray_ready());
+    assert(!strcmp(labels[REFRESH],"Refresh now"));
     CALL(ITEM,PROPS,"GetAll","s",SNI);
     assert(sd_bus_message_has_signature(response,"a{sv}"));
     assert(sd_bus_match_signal(peer,NULL,NULL,ITEM,SNI,"NewIcon",icon_signal,NULL)>=0);
@@ -154,6 +155,8 @@ int main(void) {
     }
     CALL(MENU,DBM,"EventGroup","a(isvu)",1,PAUSE,"clicked","i",0,1u);
     assert(blood_storm_tray_next(0)==PAUSE);
+    CALL(MENU,DBM,"EventGroup","a(isvu)",1,REFRESH,"clicked","i",0,1u);
+    assert(blood_storm_tray_next(0)==REFRESH);
     present = 0;
     query_host(NULL,NULL,NULL);
     for(int i=0;i<512 && blood_storm_tray_ready();i++) step();

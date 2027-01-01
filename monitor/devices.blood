@@ -52,23 +52,36 @@ priv fn gpu_name(path: str) -> str needs { std.sys.Fs } {
     "AMD $device"
 }
 
+priv fn sensor_quality(path: str) -> u64 needs { std.sys.Fs } {
+    let quality: u64 = 0
+    for file in ["fan1_input", "temp1_input", "power1_average"] {
+        if attribute("$path/$file") is .Some(n) {
+            if n > 0 { return 2 }
+            quality = 1
+        }
+    }
+    quality
+}
+
 priv fn find_sensors(path: str) -> str needs { std.sys.Fs } {
     let names: Vec<str> = []
     for hw in std.sys.Fs.list("$path/hwmon") ?? [] {
         if std.text.starts_with(hw.name, "hwmon") { names.push(hw.name.clone()) }
     }
-    names.sort()
-    let fallback = if names.len() > 0 { names[0].clone() } else { "" }
+    names.sort_by_key { name => number(std.text.strip_prefix(name, "hwmon") ?? "") ?? std.u64.MAX }
+    let fallback = if names.len() > 0 { "$path/hwmon/${names[0]}" } else { "" }
+    let best = ""
+    let best_quality: u64 = 0
     for name in names {
         let candidate = "$path/hwmon/$name"
-        if (std.sys.Fs.exists("$candidate/fan1_input") ?? false) ||
-            (std.sys.Fs.exists("$candidate/temp1_input") ?? false) ||
-            (std.sys.Fs.exists("$candidate/power1_average") ?? false) {
-            return candidate
+        let quality = sensor_quality(candidate)
+        if quality > best_quality {
+            best_quality = quality
+            best = candidate
         }
     }
-    if fallback != "" { return "$path/hwmon/$fallback" }
-    ""
+    if best != "" { return best }
+    fallback
 }
 
 priv fn discover() -> Vec<Device> needs { std.sys.Fs } {
@@ -115,6 +128,7 @@ priv fn gpu_point(mut d: Device, load: Option<u64>, memory: Option<u64>) {
 priv fn gpu(mut d: Device) needs { std.sys.Fs } {
     let path = "/sys/class/drm/${d.name}/device"
     d.rpm = .None
+    d.max_rpm = .None
     let status = text_file("$path/power/runtime_status")
     if status == "suspended" || status == "suspending" || status == "resuming" {
         d.detail = "Power state: $status"
@@ -144,7 +158,9 @@ priv fn gpu(mut d: Device) needs { std.sys.Fs } {
         }
         if attribute("${d.sensors}/temp1_input") is .Some(temp) { d.extra = "${temp / 1000} °C" }
         if attribute("${d.sensors}/power1_average") is .Some(power) {
-            d.extra = "${d.extra}  ${power / 1000000} W"
+            let watts = "${power / 1000000} W"
+            if d.extra != "" { d.extra = "${d.extra}  $watts" }
+            else { d.extra = watts }
         }
     }
 }
@@ -162,8 +178,12 @@ priv fn disk_stat(data: str, ns: u64) -> Option<Counters> {
 priv fn rate(sectors: u64, ns: u64) -> str {
     let kib = sectors.to_f64() * 500000000.0 / ns.to_f64()
     if kib < 1024.0 { return "${kib.to_u64()} KiB/s" }
-    let n = (kib * 10.0 / 1024.0 + 0.5).to_u64()
-    "${n / 10}.${n % 10} MiB/s"
+    if kib < 1048576.0 {
+        let n = (kib * 10.0 / 1024.0 + 0.5).to_u64()
+        return "${n / 10}.${n % 10} MiB/s"
+    }
+    let n = (kib * 10.0 / 1048576.0 + 0.5).to_u64()
+    "${n / 10}.${n % 10} GiB/s"
 }
 
 priv fn disk(mut d: Device, now: Option<Counters>) {
@@ -181,7 +201,13 @@ priv fn disk(mut d: Device, now: Option<Counters>) {
     } else { push_value(mut d, .None) }
 }
 
-priv fn sample_devices(mut s: State) needs { std.sys.Fs } {
+priv const SCAN_INTERVAL_NS: u64 = 15_000_000_000
+
+priv fn scan_due(s: State, now_ns: u64) -> bool {
+    !s.discovered || now_ns < s.scan_ns || now_ns - s.scan_ns >= SCAN_INTERVAL_NS
+}
+
+priv fn sample_devices_at(mut s: State, now_ns: u64) needs { std.sys.Fs } {
     if s.paused { return }
     s.rss = .None
     for line in std.text.lines_views(text_file("/proc/self/status")) {
@@ -192,7 +218,7 @@ priv fn sample_devices(mut s: State) needs { std.sys.Fs } {
         }
     }
     // Rescan periodically so hotplug is picked up without a view switch or pause.
-    if !s.discovered || s.scan_age + 1 >= 15 {
+    if scan_due(s, now_ns) {
         let fresh = discover()
         for d in mut fresh {
             for old in mut s.devices {
@@ -208,15 +234,17 @@ priv fn sample_devices(mut s: State) needs { std.sys.Fs } {
         }
         s.devices = move fresh
         s.discovered = true
-        s.scan_age = 0
-    } else {
-        s.scan_age += 1
+        s.scan_ns = now_ns
     }
     for d in mut s.devices {
         if d.kind == "GPU" { gpu(mut d) }
         else {
             let data = text_file("/sys/block/${d.name}/stat")
-            disk(mut d, disk_stat(data, std.perf.now_ns()))
+            disk(mut d, disk_stat(data, now_ns))
         }
     }
+}
+
+priv fn sample_devices(mut s: State) needs { std.sys.Fs } {
+    sample_devices_at(mut s, std.perf.now_ns())
 }

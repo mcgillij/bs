@@ -176,6 +176,39 @@ priv fn rate_action(mut s: monitor.State, move msg: Msg, move cmds: ui.Cmds<Msg>
     cmds
 }
 
+priv fn shortcut_action(mut s: monitor.State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Toggle => monitor.toggle(mut s)
+        .Cycle => s.rate = s.rate.next()
+        .Switch => s.overview = !s.overview
+        .Tick => ()
+        .Bus => ()
+        .Hide => ()
+    }
+    cmds
+}
+
+test "desktop letter shortcuts pause, cycle rate, and switch views" {
+    let s = filled_grid(4)
+    let scene = ui.Scene.open<Msg>(320, 1060.0, 780.0)
+    let host = ui.FakeShell {}
+    assert !s.paused && s.rate.seconds() == 1 && !s.overview
+    for i in 0..2u64 {
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, frame)
+        scene.input_with(mut s, .Key { key: .Char { ch: 'p' } }, frame, shortcut_action)
+        assert s.paused == (i == 0)
+    }
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, frame)
+    scene.input_with(mut s, .Key { key: .Char { ch: 'r' } }, frame, shortcut_action)
+    assert s.rate.seconds() == 2
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, frame)
+    scene.input_with(mut s, .Key { key: .Char { ch: 'v' } }, frame, shortcut_action)
+    assert s.overview
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, frame)
+    scene.input_with(mut s, .Key { key: .Char { ch: 'x' } }, frame, shortcut_action)
+    assert s.overview && !s.paused && s.rate.seconds() == 2
+}
+
 test "rate button cycles without unpausing or sampling at narrow and wide widths" {
     for width in [400.0f32, 560.0f32, 660.0f32, 830.0f32, 1060.0f32] {
         let s = filled_grid(4)

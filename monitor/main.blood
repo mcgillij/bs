@@ -70,7 +70,7 @@ pub struct State {
     pub devices: Vec<Device> = []
     pub rss: Option<u64> = .None
     pub discovered: bool = false
-    pub scan_age: u64 = 0
+    pub scan_ns: u64 = 0
     pub cores: Vec<Core> = []
     pub swap: Option<Memory> = .None
     pub overview: bool = false
@@ -217,12 +217,10 @@ pub fn toggle(mut s: State) {
     s.paused = !s.paused
     if !s.paused {
         s.previous = .None
-        s.history.clear()
-        s.oldest = 0
-        s.cores.clear()
-        s.devices.clear()
+        for core in mut s.cores { core.previous = .None }
+        for d in mut s.devices { d.previous = .None }
         s.discovered = false
-        s.scan_age = 0
+        s.scan_ns = 0
     }
 }
 

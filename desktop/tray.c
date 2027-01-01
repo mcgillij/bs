@@ -17,13 +17,13 @@
 #define PUBLIC SD_BUS_VTABLE_UNPRIVILEGED
 #define CONST SD_BUS_VTABLE_PROPERTY_CONST
 
-enum { TOGGLE = 1, PAUSE, CYCLE, QUIT };
+enum { TOGGLE = 1, PAUSE, REFRESH, CYCLE, QUIT };
 static sd_bus *bus;
 static sd_bus_slot *registration, *host_query;
 static int registered, hosted, action, hidden, paused;
 static uint32_t revision = 1;
 static char tooltip[512] = "blood_storm", rate[80] = "Refresh: 1s";
-static const char *labels[] = {"", "Hide blood_storm", "Pause", rate, "Quit blood_storm"};
+static const char *labels[] = {"", "Hide blood_storm", "Pause", "Refresh now", rate, "Quit blood_storm"};
 
 enum { N = 32, LEVELS = 96 }; // 24 interior pixels, four subsamples per axis.
 static int level;
