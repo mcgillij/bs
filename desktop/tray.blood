@@ -14,6 +14,7 @@ priv struct Session {
     ready: bool = false
     hidden: bool = false
     quit: bool = false
+    refresh: bool = false
     show_metrics: bool = true
 }
 
@@ -77,10 +78,18 @@ priv fn process_action(mut app: Session, command: i32, available: bool) {
         -1 => app.fd = -1
         1 => app.hidden = available && !app.hidden
         2 => monitor.toggle(mut app.stats)
-        3 => app.stats.rate = app.stats.rate.next()
-        4 => app.quit = true
+        3 => app.refresh = true
+        4 => app.stats.rate = app.stats.rate.next()
+        5 => app.quit = true
         _ => ()
     }
+}
+
+// Consume a Refresh now request. Paused sessions stay paused without sampling.
+priv fn take_refresh(mut app: Session) -> bool {
+    let pending = app.refresh
+    app.refresh = false
+    pending && !app.stats.paused
 }
 
 priv fn pump(mut app: Session, wait_ms: u64) needs { Tray } {
@@ -98,6 +107,7 @@ priv fn background(mut app: Session) needs { Tray, std.sys.Fs } {
     let deadline: u64 = 0
     while app.hidden && !app.quit {
         let now = std.perf.now_ns()
+        if take_refresh(mut app) { deadline = 0 }
         if !app.stats.paused && now >= deadline {
             monitor.sample(mut app.stats)
             deadline = now + interval(app).to_u64() * 1000000000

@@ -15,6 +15,9 @@ priv fn shell(app: Session, mut sh: ui.app.Shell<u64, Msg>) {
 
 priv fn draw(_id: u64, s: monitor.State, mut v: ui.View<Msg>) {
     let bg = v.style(ui.Style { bg: .Some(ground()) })
+    v.key(.Char { ch: 'p' }, ui.Mods {}, Msg.Toggle)
+    v.key(.Char { ch: 'r' }, ui.Mods {}, Msg.Cycle)
+    v.key(.Char { ch: 'v' }, ui.Mods {}, Msg.Switch)
     v.col("root", ui.Box { style: bg, h: .Fill, pad: ui.Insets.all(20.0), gap: 14.0 }) { mut v =>
         header(s, mut v)
         if s.overview {
@@ -32,9 +35,11 @@ priv fn window_draw(id: u64, app: Session, mut v: ui.View<Msg>) {
 priv fn update(mut app: Session, msg: Msg) needs { Tray, std.sys.Fs } {
     match msg {
         .Bus => {
-            let paused = app.stats.paused
+            let was_paused = app.stats.paused
             pump(mut app, 0)
-            if paused && !app.stats.paused { monitor.sample(mut app.stats) }
+            if take_refresh(mut app) || (was_paused && !app.stats.paused) {
+                monitor.sample(mut app.stats)
+            }
         }
         .Hide => app.hidden = app.ready
         .Cycle => app.stats.rate = app.stats.rate.next()
@@ -68,28 +73,105 @@ priv fn window(mut app: Session, dir: str) -> u8 needs { ui.WindowHost, Tray, st
     0
 }
 
-pub fn main() -> u8 needs { std.sys.Host } {
-    let args = std.os.args()
-    for arg in args {
+priv const APP_VERSION: str = "0.0.2"
+
+@derive(Copy, Eq)
+priv enum CliMode { Desktop, Terminal, Bench, Help, Version, Error }
+
+priv struct CliOptions {
+    mode: CliMode = .Desktop
+    tray: bool = true
+    tray_metrics: bool = true
+    error: str = ""
+}
+
+priv fn usage_text() -> str {
+    "usage: bs [OPTIONS]\n\nOptions:\n  --tui              Run the terminal interface instead of the desktop.\n  --no-tray          Do not create a tray icon; closing exits the app.\n  --no-tray-metrics  Hide CPU, RAM, and GPU readings from the tray tooltip.\n  --bench            Print benchmark timings instead of opening a UI.\n                     Must be the first argument.\n  --help             Print this help and exit.\n  --version          Print the version and exit.\n\nDesktop shortcuts:\n  p  Pause or resume\n  r  Cycle the refresh interval (1, 2, 5, 10, 30, 60, 100 s)\n  v  Switch between Dashboard and Overview\n\nTerminal shortcuts:\n  Space  Pause or resume\n  r      Cycle the refresh interval (1, 2, 5, 10, 30, 60, 100 s)\n  v      Switch between Dashboard and Overview\n  q      Quit\n"
+}
+
+priv fn version_text() -> str {
+    "blood_storm ${APP_VERSION}\n"
+}
+
+priv fn cli_error_text(message: str) -> str {
+    "error: $message\n\n${usage_text()}"
+}
+
+priv fn parse_args(args: Vec<str>) -> CliOptions {
+    let tui = false
+    let bench = false
+    let help = false
+    let version = false
+    let tray = true
+    let tray_metrics = true
+    let error = ""
+    let i: u64 = 0
+    let n = args.len()
+    while i < n && error.is_empty() {
+        let arg: str = args[i]
         if arg == "--tui" {
-            provide { std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
-                return run_terminal()
-            }
+            tui = true
+        } else if arg == "--no-tray" {
+            tray = false
+        } else if arg == "--no-tray-metrics" {
+            tray_metrics = false
+        } else if arg == "--bench" {
+            if i == 0 { bench = true }
+            else { error = "--bench must be the first argument" }
+        } else if arg == "--help" {
+            help = true
+        } else if arg == "--version" {
+            version = true
+        } else {
+            error = "unknown argument: $arg"
+        }
+        i += 1
+    }
+    let mode: CliMode = .Desktop
+    if !error.is_empty() { mode = .Error }
+    else if help { mode = .Help }
+    else if version { mode = .Version }
+    else if bench { mode = .Bench }
+    else if tui { mode = .Terminal }
+    CliOptions { mode, tray, tray_metrics, error }
+}
+
+priv fn write_stdout(text: str) -> u8 needs { std.sys.Stdio } {
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(text) catch {
+        std.sys.IoError { .. } => return 1
+    }
+    0
+}
+
+priv fn report_cli(options: CliOptions) -> u8 needs { std.sys.Stdio } {
+    if options.mode is .Help { return write_stdout(usage_text()) }
+    if options.mode is .Version { return write_stdout(version_text()) }
+    if options.mode is .Error {
+        let text = cli_error_text(options.error)
+        std.sys.Stdio.eprintln(text.trim_end())
+        return 2
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let options = parse_args(std.os.args())
+    if (options.mode is .Help) || (options.mode is .Version) || (options.mode is .Error) {
+        return report_cli(options)
+    }
+    if options.mode is .Terminal {
+        provide { std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+            return run_terminal()
         }
     }
-    if args.get_cloned(0) == .Some("--bench") {
+    if options.mode is .Bench {
         benchmark() catch { std.sys.IoError {..} => return 1 }
         return 0
     }
     let dir = std.path.parent(std.sys.Fs.read_link("/proc/self/exe") ?? "") ?? "."
     provide { ui.WindowHost, Tray } {
-        let app = Session { stats: monitor.State.live() }
-        let use_tray = true
-        for arg in args {
-            if arg == "--no-tray" { use_tray = false }
-            if arg == "--no-tray-metrics" { app.show_metrics = false }
-        }
-        if use_tray { app.fd = Tray.open() }
+        let app = Session { stats: monitor.State.live(), show_metrics: options.tray_metrics }
+        if options.tray { app.fd = Tray.open() }
         defer Tray.close()
         loop {
             monitor.sample(mut app.stats)

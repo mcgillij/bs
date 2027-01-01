@@ -18,6 +18,10 @@ test "tray commands preserve slow sampling, pause, resume, toggle and quit" {
     process_action(mut app, 1, true)
     assert interval(app) == 30
     process_action(mut app, 3, true)
+    assert app.refresh && !app.stats.paused && app.hidden
+    assert take_refresh(mut app) && !app.refresh
+    assert interval(app) == 30
+    process_action(mut app, 4, true)
     assert interval(app) == 60
     process_action(mut app, 2, true)
     assert app.stats.paused && app.hidden
@@ -25,8 +29,27 @@ test "tray commands preserve slow sampling, pause, resume, toggle and quit" {
     assert !app.stats.paused
     process_action(mut app, 1, true)
     assert !app.hidden
-    process_action(mut app, 4, true)
+    process_action(mut app, 5, true)
     assert app.quit
+}
+
+test "tray refresh requests a sample when live and keeps paused state" {
+    let live = Session { stats: monitor.State {} }
+    assert !take_refresh(mut live)
+    process_action(mut live, 3, true)
+    assert live.refresh && !live.stats.paused && !live.hidden && !live.quit
+    assert take_refresh(mut live) && !live.refresh
+
+    let paused = Session { stats: monitor.State { paused: true } }
+    process_action(mut paused, 3, true)
+    assert paused.refresh && paused.stats.paused
+    assert !take_refresh(mut paused) && !paused.refresh
+    assert paused.stats.paused && !paused.hidden && !paused.quit
+
+    process_action(mut paused, 2, true)
+    assert !paused.stats.paused
+    process_action(mut paused, 3, true)
+    assert take_refresh(mut paused) && !paused.refresh
 }
 
 test "tray tooltip reports samples and can omit metrics" {
