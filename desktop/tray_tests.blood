@@ -69,7 +69,7 @@ test "drop follows the latest aggregate reading even without tooltip metrics" {
     app.stats.history.push(monitor.Point { cpu: .Some(375), ram: .Some(900) })
     assert tray_cpu(app.stats) == 375
     monitor.toggle(mut app.stats)
-    assert tray_cpu(app.stats) == 375
+    assert app.stats.paused && tray_cpu(app.stats) == 375
     monitor.toggle(mut app.stats)
-    assert tray_cpu(app.stats) == 0
+    assert !app.stats.paused && tray_cpu(app.stats) == 375
 }

@@ -33,7 +33,49 @@ test "history drops oldest and resume resets the CPU baseline" {
     toggle(mut s)
     assert s.paused && s.history.len() == 60
     toggle(mut s)
-    assert !s.paused && s.history.len() == 0 && s.oldest == 0 && s.previous is .None
+    assert !s.paused && s.history.len() == 60 && s.oldest == 5 && s.previous is .None
+    record(mut s, .Some(Cpu { total: 100, idle: 100 }), .Some(Memory { used: 50, total: 100 }))
+    assert s.history.len() == 60 && s.oldest == 6
+    let latest = s.at(59) ?? Point {}
+    assert latest.cpu is .None && latest.ram == .Some(500)
+}
+
+test "pause and resume preserve histories and record gaps" {
+    let s = State {}
+    record(mut s, .Some(Cpu { total: 10, idle: 5 }), .Some(Memory { total: 100, used: 20 }))
+    record(mut s, .Some(Cpu { total: 20, idle: 5 }), .Some(Memory { total: 100, used: 40 }))
+    let _ = read_cpus(mut s, "cpu0 5 0 0 5 0 0 0 0\n")
+    let _ = read_cpus(mut s, "cpu0 10 0 0 20 0 0 0 0\n")
+    let gpu = Device {
+        name: "card0", kind: "GPU", model: "AMD",
+        previous: .Some(Counters { read: 1, written: 2, busy: 3, ns: 4 }),
+        samples: [.Some(320)], vram: [.Some(500)],
+    }
+    let ssd = Device { name: "sda", kind: "SSD", model: "" }
+    disk(mut ssd, disk_stat("1 0 0 0 0 0 0 0 0 2 0", 0))
+    disk(mut ssd, disk_stat("2 0 4096 0 1 0 40 0 0 1002 0", 2000000000))
+    assert ssd.previous is .Some(_) && ssd.samples.len() == 2
+    s.devices.push(gpu)
+    s.devices.push(ssd)
+    assert s.cores.len() == 1 && s.cores[0].samples.len() == 2
+    toggle(mut s)
+    assert s.paused && s.history.len() == 2 && s.cores.len() == 1 && s.devices.len() == 2
+    toggle(mut s)
+    assert !s.paused && s.history.len() == 2 && s.oldest == 0 && s.previous is .None
+    assert s.cores.len() == 1 && s.cores[0].previous is .None && s.cores[0].samples.len() == 2
+    assert s.devices.len() == 2
+    assert s.devices[0].previous is .None && s.devices[1].previous is .None
+    assert s.devices[0].samples.len() == 1 && s.devices[0].vram.len() == 1
+    assert s.devices[1].samples.len() == 2
+    assert !s.discovered
+    record(mut s, .Some(Cpu { total: 30, idle: 5 }), .Some(Memory { total: 100, used: 60 }))
+    let _ = read_cpus(mut s, "cpu0 20 0 0 25 0 0 0 0\n")
+    disk(mut s.devices[1], disk_stat("3 0 8192 0 2 0 80 0 0 2002 0", 3000000000))
+    let point = s.at(s.history.len() - 1) ?? Point {}
+    assert point.cpu is .None && point.ram == .Some(600)
+    assert s.cores[0].at(s.cores[0].samples.len() - 1) is .None
+    assert s.devices[1].at(s.devices[1].samples.len() - 1) is .None
+    assert s.devices[1].detail == "Read —" && s.devices[1].extra == "Write —"
 }
 
 test "aggregate ring preserves order, evicts oldest and keeps gaps" {
@@ -92,7 +134,10 @@ test "logical CPU histories follow sparse IDs across removal and return" {
     assert s.cores[0].at(59) == .Some(250) && s.cores[0].at(58) == .Some(500)
     toggle(mut s)
     toggle(mut s)
-    assert s.cores.len() == 0
+    assert s.cores.len() == 1 && s.cores[0].previous is .None
+    assert s.cores[0].samples.len() == 60
+    let _ = read_cpus(mut s, "cpu0 70 0 0 70 0 0 0 0\n")
+    assert s.cores[0].samples.len() == 60 && s.cores[0].at(59) is .None
 }
 
 test "swap distinguishes unavailable from disabled" {
@@ -118,6 +163,15 @@ test "storage throughput follows elapsed time, gaps and counter resets" {
     for i in 0..70u64 { push_value(mut d, .Some(i)) }
     assert d.samples.len() == 60 && d.oldest == 14 && d.at(0) == .Some(10)
     assert d.at(59) == .Some(69) && d.at(60) is .None
+}
+
+test "storage throughput displays GiB per second above 1024 MiB/s" {
+    assert rate(1023, 500_000_000) == "1023 KiB/s"
+    assert rate(1024, 500_000_000) == "1.0 MiB/s"
+    assert rate(1536, 500_000_000) == "1.5 MiB/s"
+    assert rate(1047552, 500_000_000) == "1023.0 MiB/s"
+    assert rate(1048576, 500_000_000) == "1.0 GiB/s"
+    assert rate(1572864, 500_000_000) == "1.5 GiB/s"
 }
 
 test "device rings preserve order, evict oldest and keep gaps" {
@@ -210,22 +264,41 @@ test "failed or empty /proc/stat keeps per-CPU history as gaps" {
     }
 }
 
-test "GPU hwmon selection sorts, filters and prefers sensor nodes" {
+test "GPU hwmon selection sorts numerically, filters and prefers useful readings" {
     provide { std.sys.MemFs } {
         let base = "/sys/class/drm/card0/device"
         std.sys.Fs.make_dir_all("$base/hwmon/hwmon0")?
         std.sys.Fs.make_dir_all("$base/hwmon/hwmon2")?
         std.sys.Fs.make_dir_all("$base/hwmon/hwmon10")?
         std.sys.Fs.make_dir_all("$base/hwmon/not_hwmon")?
+        std.sys.write_text("$base/hwmon/hwmon0/temp1_input", "0")?
         std.sys.write_text("$base/hwmon/hwmon10/temp1_input", "45000")?
         std.sys.write_text("$base/hwmon/hwmon2/fan1_input", "1200")?
         std.sys.write_text("$base/hwmon/not_hwmon/fan1_input", "99")?
         let card1 = "/sys/class/drm/card1/device"
-        std.sys.Fs.make_dir_all("$card1/hwmon/hwmon3")?
+        std.sys.Fs.make_dir_all("$card1/hwmon/hwmon10")?
+        std.sys.Fs.make_dir_all("$card1/hwmon/hwmon2")?
         let found = discover()
         assert found.len() == 2
-        assert found[0].name == "card0" && found[0].sensors == "$base/hwmon/hwmon10"
-        assert found[1].name == "card1" && found[1].sensors == "$card1/hwmon/hwmon3"
+        assert found[0].name == "card0" && found[0].sensors == "$base/hwmon/hwmon2"
+        assert found[1].name == "card1" && found[1].sensors == "$card1/hwmon/hwmon2"
+    }
+}
+
+test "GPU extras omit leading spaces when temperature is missing" {
+    provide { std.sys.MemFs } {
+        let sensors = "/sys/class/drm/card2/device/hwmon/hwmon1"
+        std.sys.Fs.make_dir_all(sensors)?
+        std.sys.write_text("$sensors/power1_average", "12500000")?
+        let d = Device { name: "card2", kind: "GPU", model: "AMD", sensors: sensors.clone() }
+        gpu(mut d)
+        assert d.extra == "12 W"
+        std.sys.write_text("$sensors/temp1_input", "45000")?
+        gpu(mut d)
+        assert d.extra == "45 °C  12 W"
+        std.sys.write_text("$sensors/temp1_input", "")?
+        gpu(mut d)
+        assert d.extra == "12 W"
     }
 }
 
@@ -246,10 +319,19 @@ test "GPU fan max ignores missing or zero values and refreshes" {
         std.sys.write_text("$sensors/fan1_max", "6000")?
         gpu(mut d)
         assert d.max_rpm == .Some(6000)
+        std.sys.write_text("$sensors/fan1_max", "0")?
+        gpu(mut d)
+        assert d.rpm == .Some(1200) && d.max_rpm == .None
+        std.sys.write_text("$sensors/fan1_max", "5500")?
+        gpu(mut d)
+        assert d.max_rpm == .Some(5500)
+        std.sys.Fs.remove("$sensors/fan1_input")?
+        gpu(mut d)
+        assert d.rpm is .None && d.max_rpm is .None
     }
 }
 
-test "device refresh picks up hotplug and preserves surviving history" {
+test "device refresh picks up hotplug by elapsed time and preserves history" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/proc/self")?
         std.sys.Fs.make_dir_all("/sys/class/drm/card0/device/power")?
@@ -259,8 +341,8 @@ test "device refresh picks up hotplug and preserves surviving history" {
         std.sys.write_text("/sys/class/drm/card0/device/gpu_busy_percent", "25")?
         std.sys.write_text("/proc/self/status", "VmRSS: 42 kB\n")?
         let s = State {}
-        sample_devices(mut s)
-        assert s.devices.len() == 2 && s.discovered && s.scan_age == 0
+        sample_devices_at(mut s, 1_000_000_000)
+        assert s.devices.len() == 2 && s.discovered && s.scan_ns == 1_000_000_000
         assert s.devices[0].name == "card0" && s.devices[0].kind == "GPU"
         assert s.devices[0].samples.len() == 1 && s.devices[0].at(0) == .Some(250)
         assert s.devices[1].name == "sda" && s.devices[1].kind == "HDD"
@@ -268,12 +350,25 @@ test "device refresh picks up hotplug and preserves surviving history" {
         std.sys.Fs.make_dir_all("/sys/block/sdb/device")?
         std.sys.Fs.make_dir_all("/sys/block/sdb/queue")?
         std.sys.write_text("/sys/block/sdb/queue/rotational", "0")?
-        for _ in 0..14u64 { sample_devices(mut s) }
+        // A slow refresh skips rescanning until the time interval has elapsed.
+        sample_devices_at(mut s, 15_000_000_000)
         assert s.devices.len() == 2 && s.devices[1].name == "sda"
-        sample_devices(mut s)
+        assert s.devices[0].samples.len() == 2 && s.devices[0].at(0) == .Some(250)
+        sample_devices_at(mut s, 16_000_000_000)
+        assert s.scan_ns == 16_000_000_000
         assert s.devices.len() == 2
         assert s.devices[0].name == "card0" && s.devices[0].kind == "GPU"
-        assert s.devices[0].samples.len() == 16 && s.devices[0].at(0) == .Some(250)
+        assert s.devices[0].samples.len() == 3 && s.devices[0].at(0) == .Some(250)
         assert s.devices[1].name == "sdb" && s.devices[1].kind == "SSD"
+        // A view switch or resume forces a rescan without waiting for the interval.
+        std.sys.Fs.remove_tree("/sys/block/sdb")?
+        std.sys.Fs.make_dir_all("/sys/block/sdc/device")?
+        std.sys.Fs.make_dir_all("/sys/block/sdc/queue")?
+        std.sys.write_text("/sys/block/sdc/queue/rotational", "1")?
+        s.discovered = false
+        sample_devices_at(mut s, 16_000_000_000)
+        assert s.discovered && s.scan_ns == 16_000_000_000
+        assert s.devices.len() == 2 && s.devices[1].name == "sdc"
+        assert s.devices[0].samples.len() == 4 && s.devices[0].at(0) == .Some(250)
     }
 }
