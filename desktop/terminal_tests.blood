@@ -33,13 +33,13 @@ test "terminal scrolls to the last drive and handles tiny windows" {
 test "terminal keeps live and paused mode visible at narrow widths" {
     let s = filled_grid(4)
     assert term_mode(s) == "LIVE"
-    assert term_rate_text(s, 40) == ""
+    assert term_rate_text(s, 40) == " / 1s"
     assert term_rate_text(s, 44) == " / 1 Hz"
     assert term_rate_text(s, 56) == " / 1 Hz · 1s"
     s.rate = .Sec100
     s.paused = true
     assert term_mode(s) == "PAUSED"
-    assert term_rate_text(s, 40) == ""
+    assert term_rate_text(s, 40) == " / 100s"
     assert term_rate_text(s, 44) == " / 0.01 Hz"
     assert term_rate_text(s, 56) == " / 0.01 Hz · 100s"
     for width in [40u16, 43u16, 44u16, 55u16, 56u16, 80u16] {
@@ -50,7 +50,9 @@ test "terminal keeps live and paused mode visible at narrow widths" {
         let _ = screen.draw { mut v => console_draw(app, mut v) }
         assert screen.contains("PAUSED")
         assert !screen.contains("LIVE")
-        if width >= 44 { assert screen.contains("0.01 Hz") } else { assert !screen.contains("Hz") }
+        assert screen.row(0u64).contains("Dashboard") && screen.row(0u64).contains("PAUSED")
+        assert screen.row(0u64).len() <= width.to_u64()
+        if width >= 44 { assert screen.contains("0.01 Hz") } else { assert !screen.contains("Hz") && screen.row(0u64).contains("100s") }
         if width >= 56 { assert screen.contains("100s") }
     }
     s.paused = false
@@ -178,10 +180,33 @@ test "terminal paging home end and scroll clamping" {
 test "terminal sets and restores title" {
     assert term_config().title == "blood_storm"
     let app = Console { stats: filled_grid(4) }
+    assert term_title(app.stats) == "blood_storm · Dashboard · LIVE"
     let screen = tui.TestApp.new<u8>(80, 24)
     screen.rt.set_title("blood_storm")
     let _ = screen.draw { mut v => console_draw(app, mut v) }
     assert screen.ansi_str().contains("\u{1b}]2;blood_storm\u{1b}\\")
+    term_restore_title(mut screen.rt, 0u64, app)
+    assert screen.ansi_str().contains("\u{1b}]2;\u{1b}\\")
+}
+
+test "terminal title tracks overview mode and CPU and updates only on change" {
+    let app = Console { stats: filled_grid(4) }
+    app.stats.history.push(monitor.Point { cpu: .Some(123) })
+    assert term_title(app.stats) == "blood_storm · Dashboard · LIVE · CPU 12.3%"
+    app.stats.paused = true
+    app.stats.overview = true
+    assert term_title(app.stats) == "blood_storm · Overview · PAUSED · CPU 12.3%"
+    let screen = tui.TestApp.new<u8>(80, 24)
+    term_sync_title(mut screen.rt, mut app)
+    let _ = screen.draw { mut v => console_draw(app, mut v) }
+    assert screen.ansi_str().contains("\u{1b}]2;blood_storm · Overview · PAUSED · CPU 12.3%\u{1b}\\")
+    term_sync_title(mut screen.rt, mut app)
+    assert !screen.rt.is_dirty()
+    app.stats.paused = false
+    term_sync_title(mut screen.rt, mut app)
+    assert screen.rt.is_dirty()
+    let _ = screen.draw { mut v => console_draw(app, mut v) }
+    assert screen.ansi_str().contains("\u{1b}]2;blood_storm · Overview · LIVE · CPU 12.3%\u{1b}\\")
     term_restore_title(mut screen.rt, 0u64, app)
     assert screen.ansi_str().contains("\u{1b}]2;\u{1b}\\")
 }

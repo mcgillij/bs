@@ -18,8 +18,12 @@ priv fn chart(core: monitor.Core, mut v: ui.View<Msg>, width: f32, height: f32, 
                 continue
             }
             let pt = ui.canvas.Pt { x, y: height - 1.0 - n.to_f32() * (height - 2.0) / 1000.0 }
-            let start = last ?? ui.canvas.Pt { x: x - 1.0, y: pt.y }
-            c.line(start, pt, stroke)
+            if last is .Some(prev) {
+                c.line(prev, pt, stroke)
+            } else {
+                // Mark the first point of a segment with a small tick instead of a lead-in.
+                c.line(ui.canvas.Pt { x, y: pt.y - 0.8 }, ui.canvas.Pt { x, y: pt.y + 0.8 }, stroke)
+            }
             last = .Some(pt)
         }
     }
