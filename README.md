@@ -14,7 +14,7 @@ Verify the download with `sha256sum -c <filename>.sha256`, extract the archive a
 
 ## Build from source
 
-Install [Blood v0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Clang 19 or newer, Git, a Vulkan driver, and **wgpu-native v29**. On Arch Linux, the AUR package is `wgpu-native`. You also need development headers for libsystemd, Wayland, XCB, xkbcommon, FreeType, HarfBuzz, and Fontconfig. See the [Blood UI Linux requirements](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/ui/README.md).
+Install [Blood v0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30), Clang 19 or newer, Git, a Vulkan driver, and **wgpu-native v29**. On Arch Linux, the AUR package is `wgpu-native`. You also need development headers for libsystemd, Wayland, XCB, xkbcommon, FreeType, HarfBuzz, and Fontconfig. See the [Blood UI Linux requirements](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/ui/README.md).
 
 From the repository root, run the build once and choose either view.
 
