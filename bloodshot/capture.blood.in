@@ -7,11 +7,14 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let _ = sh.font(ui.FACE_USER, "fonts/openmono-kinky-400.woff2", 0)
         let _ = sh.font(ui.FACE_USER + 1, "fonts/anton.woff2", 0)
         let scene = ui.Scene.open<Msg>(1200, 1380.0, 800.0)
-        for i in 0..73u64 {
+        for i in 0..77u64 {
             let now = std.perf.now_ns()
+            // Refresh the inventory and finish on Dashboard, then pause with history intact.
+            if i == 73 { s.overview = false }
             monitor.sample(mut s)
+            if i == 73 { monitor.toggle(mut s) }
             if i >= 59 || i == 0 {
-                s.overview = i >= 67
+                if i >= 67 && i < 73 { s.overview = true }
                 scene.invalidate()
                 let kind = scene.step_host_with(s, mut sh, frame)
                 let _ = sh.present_offscreen(mut scene, kind, false)

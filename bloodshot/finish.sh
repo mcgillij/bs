@@ -4,10 +4,10 @@ set -euo pipefail
 cd "$(dirname "$0")"
 python3 foley.py
 cd out
-mix=(-i foley.wav -af 'loudnorm=I=-16:LRA=10:TP=-1.5')
+mix=(-i foley.wav -af 'loudnorm=I=-14.6:LRA=11:TP=-2.0')
 if [[ -f ../sources/score.flac ]]; then
     mix=(-i foley.wav -i ../sources/score.flac -filter_complex
-        '[2:a]afade=t=in:d=0.03,afade=t=out:st=29:d=1[m];[1:a][m]amix=inputs=2:duration=first:weights=0.62 1:normalize=0,loudnorm=I=-15:LRA=10:TP=-1.5[a]')
+        '[2:a]afade=t=in:d=0.03,afade=t=out:st=29:d=1[m];[1:a][m]amix=inputs=2:duration=first:weights=0.62 1:normalize=0,loudnorm=I=-14.6:LRA=11:TP=-2.0[a]')
 fi
 track=1:a
 if [[ -f ../sources/score.flac ]]; then track='[a]'; fi
