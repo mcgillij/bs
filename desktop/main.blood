@@ -73,7 +73,7 @@ priv fn window(mut app: Session, dir: str) -> u8 needs { ui.WindowHost, Tray, st
     0
 }
 
-priv const APP_VERSION: str = "0.0.2"
+priv const APP_VERSION: str = "0.0.3"
 
 @derive(Copy, Eq)
 priv enum CliMode { Desktop, Terminal, Bench, Help, Version, Error }

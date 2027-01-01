@@ -59,7 +59,7 @@ test "cli help, version, and errors print to the right streams" {
         assert report_cli(parse_args(["--version"])) == 0
         let version_out = std.sys.Stdio.Capture.stdout_text()?
         assert version_out == "blood_storm ${APP_VERSION}\n"
-        assert version_out.contains("0.0.2")
+        assert version_out.contains("0.0.3")
         assert std.sys.Stdio.Capture.stderr_text()? == ""
 
         std.sys.Stdio.Capture.clear_stdout()
